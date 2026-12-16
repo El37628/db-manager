@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { browsePageCache } from "@/features/browse/page-cache";
 import {
   applyThemePreference,
   readStoredThemePreference,
@@ -24,6 +25,12 @@ const DEFAULT_TABS: WorkspaceTab[] = [
   { id: "settings", label: "Settings", path: "/settings", closable: false },
 ];
 
+export function buildTableTabId(connectionId: string, schema: string, table: string): string {
+  return `table:${connectionId}:${schema}:${table}`;
+}
+
+const MAX_DYNAMIC_TABS = 8;
+
 interface WorkspaceState {
   themePreference: ThemePreference;
   resolvedTheme: ResolvedTheme;
@@ -41,6 +48,8 @@ interface WorkspaceState {
   setMobileNavOpen: (open: boolean) => void;
   setActiveConnectionId: (connectionId: string | null) => void;
   toggleSchemaExpanded: (connectionId: string, schemaName: string) => void;
+  openTableTab: (params: { connectionId: string; schema: string; table: string }) => string;
+  closeTab: (tabId: string) => string | null;
   announce: (message: string) => void;
   resetSessionUI: () => void;
   resetLayout: () => void;
@@ -120,11 +129,55 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ liveAnnouncement: message });
   },
 
+  openTableTab: ({ connectionId, schema, table }) => {
+    const tabId = buildTableTabId(connectionId, schema, table);
+    const path = `/connections/${encodeURIComponent(connectionId)}/schemas/${encodeURIComponent(schema)}/tables/${encodeURIComponent(table)}`;
+    const current = get().tabs;
+    if (current.some((t) => t.id === tabId)) {
+      return path;
+    }
+    const nextTabs = [
+      ...current,
+      { id: tabId, label: `${schema}.${table}`, path, closable: true },
+    ];
+    const closableTabs = nextTabs.filter((t) => t.closable);
+    if (closableTabs.length > MAX_DYNAMIC_TABS) {
+      const oldestClosable = closableTabs[0];
+      if (oldestClosable) {
+        browsePageCache.evictTab(oldestClosable.id);
+        set({
+          tabs: nextTabs.filter((t) => t.id !== oldestClosable.id),
+        });
+        return path;
+      }
+    }
+    set({ tabs: nextTabs });
+    return path;
+  },
+
+  closeTab: (tabId) => {
+    const current = get().tabs;
+    const idx = current.findIndex((t) => t.id === tabId && t.closable);
+    if (idx < 0) {
+      return null;
+    }
+    browsePageCache.evictTab(tabId);
+    const nextTabs = current.filter((t) => t.id !== tabId);
+    const fallback = nextTabs[Math.max(0, idx - 1)] ?? nextTabs[0] ?? null;
+    set({
+      tabs: nextTabs,
+      liveAnnouncement: `Closed tab ${current[idx]?.label ?? ""}`.trim(),
+    });
+    return fallback?.path ?? "/";
+  },
+
   resetSessionUI: () => {
+    browsePageCache.clearAll();
     set({
       activeConnectionId: null,
       expandedSchemas: {},
       mobileNavOpen: false,
+      tabs: DEFAULT_TABS,
     });
   },
 

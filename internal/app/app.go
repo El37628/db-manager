@@ -12,6 +12,7 @@ import (
 
 	"github.com/db-manager/db-manager/internal/audit"
 	"github.com/db-manager/db-manager/internal/auth"
+	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/config"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/httpapi"
@@ -93,6 +94,22 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 	})
 
 	schemaSvc := schema.NewService(poolReg, cfg.SchemaCacheTTL, nil)
+	cursorSigner, err := browse.NewCursorSigner(cfg.MasterKey, nil)
+	if err != nil {
+		poolReg.CloseAll()
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize browse cursor signer: %w", err)
+	}
+	browseSvc := browse.NewService(schemaSvc, poolReg, cursorSigner, browse.ServiceConfig{
+		DefaultPageSize:    cfg.BrowseDefaultPageSize,
+		MaxPageSize:        cfg.BrowseMaxPageSize,
+		MaxPayloadBytes:    cfg.BrowseMaxPayloadBytes,
+		CellPreviewBytes:   cfg.BrowseCellPreviewBytes,
+		MaxCellDetailBytes: cfg.BrowseMaxCellDetailBytes,
+		MaxOffset:          cfg.BrowseMaxOffset,
+		BrowseTimeout:      cfg.BrowseTimeout,
+		CountTimeout:       cfg.BrowseCountTimeout,
+	})
 	rateLimiter := auth.NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, nil)
 	cookiePolicy := httpapi.CookiePolicy{
 		Secure:     cfg.SecureCookies,
@@ -111,6 +128,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		ConnectionsService: connSvc,
 		PoolRegistry:       poolReg,
 		SchemaService:      schemaSvc,
+		BrowseService:      browseSvc,
 		AuditRecorder:      auditRec,
 		CookiePolicy:       cookiePolicy,
 		RateLimiter:        rateLimiter,

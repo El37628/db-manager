@@ -116,6 +116,127 @@ export interface TableMetadata {
   foreign_keys: ForeignKeyInfo[];
 }
 
+export type FilterOperator =
+  | "eq"
+  | "neq"
+  | "lt"
+  | "lte"
+  | "gt"
+  | "gte"
+  | "contains"
+  | "starts_with"
+  | "is_null"
+  | "is_not_null"
+  | "in";
+
+export interface FilterCondition {
+  column: string;
+  operator: FilterOperator;
+  value: string;
+  values?: string[];
+}
+
+export interface SortSpec {
+  column: string;
+  direction: "asc" | "desc";
+}
+
+export interface BrowsePageRequest {
+  schema: string;
+  table: string;
+  page_size?: number;
+  sort?: SortSpec[];
+  filters?: FilterCondition[];
+  cursor?: string;
+  direction?: "next" | "prev";
+  columns?: string[];
+}
+
+export interface ColumnDescriptor {
+  ordinal: number;
+  name: string;
+  column_type: string;
+  data_type: string;
+  nullable: boolean;
+  is_primary_key: boolean;
+  is_binary: boolean;
+  is_numeric: boolean;
+  sortable: boolean;
+  filterable: boolean;
+}
+
+export interface CellPayload {
+  is_null: boolean;
+  is_binary: boolean;
+  truncated: boolean;
+  text?: string;
+  binary_base64?: string;
+  byte_length: number;
+}
+
+export interface RowPayload {
+  cells: CellPayload[];
+  row_key?: Record<string, string>;
+}
+
+export interface PaginationInfo {
+  strategy: "keyset" | "offset";
+  next_cursor?: string;
+  prev_cursor?: string;
+  has_next: boolean;
+  has_prev: boolean;
+  page_size: number;
+  offset: number;
+  max_offset: number;
+  keyset_supported: boolean;
+  sort_indexed: boolean;
+  key_columns: string[];
+  warning?: string;
+}
+
+export interface BrowsePageResponse {
+  schema: string;
+  table: string;
+  columns: ColumnDescriptor[];
+  rows: RowPayload[];
+  pagination: PaginationInfo;
+  estimated_rows: number | null;
+  row_count_exact: boolean;
+  payload_truncated: boolean;
+  payload_bytes: number;
+  duration_ms: number;
+  capabilities: ConnectionDiagnostic["capabilities"];
+}
+
+export interface BrowseCellRequest {
+  schema: string;
+  table: string;
+  column: string;
+  row_key: Record<string, string>;
+}
+
+export interface BrowseCellResponse {
+  column: string;
+  cell: CellPayload;
+  max_bytes: number;
+}
+
+export interface BrowseCountRequest {
+  schema: string;
+  table: string;
+  mode: "estimated" | "exact";
+  filters?: FilterCondition[];
+}
+
+export interface BrowseCountResponse {
+  schema: string;
+  table: string;
+  mode: "estimated" | "exact";
+  count: number | null;
+  exact: boolean;
+  duration_ms: number;
+}
+
 export interface ApiErrorDetail {
   code: string;
   message: string;
@@ -372,5 +493,50 @@ export async function fetchTableMetadata(
   return requestJSON<{ metadata: TableMetadata; cached: boolean }>(
     `/api/v1/connections/${encodeURIComponent(connectionId)}/table-metadata?${params.toString()}`,
     { signal },
+  );
+}
+
+export function browseTablePage(
+  connectionId: string,
+  payload: BrowsePageRequest,
+  signal?: AbortSignal,
+): Promise<BrowsePageResponse> {
+  return requestJSON<BrowsePageResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/browse`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function fetchBrowseCell(
+  connectionId: string,
+  payload: BrowseCellRequest,
+  signal?: AbortSignal,
+): Promise<BrowseCellResponse> {
+  return requestJSON<BrowseCellResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/browse/cell`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function countTableRows(
+  connectionId: string,
+  payload: BrowseCountRequest,
+  signal?: AbortSignal,
+): Promise<BrowseCountResponse> {
+  return requestJSON<BrowseCountResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/browse/count`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
   );
 }

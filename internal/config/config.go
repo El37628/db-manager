@@ -26,7 +26,7 @@ const (
 	DefaultReadTimeout          = 30 * time.Second
 	DefaultWriteTimeout         = 60 * time.Second
 	DefaultIdleTimeout          = 120 * time.Second
-	DefaultVersion              = "0.2.0-dev"
+	DefaultVersion              = "0.3.0-dev"
 	DefaultSessionTTL           = 12 * time.Hour
 	DefaultSessionIdleTTL       = 2 * time.Hour
 	DefaultPoolMaxOpen          = 4
@@ -38,6 +38,14 @@ const (
 	DefaultRateLimitRPS         = 20.0
 	DefaultRateLimitBurst       = 40
 	DefaultLoginMaxFailures     = 5
+	DefaultBrowseDefaultPageSize    = 100
+	DefaultBrowseMaxPageSize        = 1000
+	DefaultBrowseMaxPayloadBytes    = int64(4 << 20)
+	DefaultBrowseCellPreviewBytes   = 4096
+	DefaultBrowseMaxCellDetailBytes = 1 << 20
+	DefaultBrowseMaxOffset          = int64(10000)
+	DefaultBrowseTimeout            = 10 * time.Second
+	DefaultBrowseCountTimeout       = 5 * time.Second
 )
 
 // Config holds validated runtime configuration for the DB Manager server.
@@ -69,9 +77,17 @@ type Config struct {
 	PoolMaxGlobal         int
 	PoolIdleTTL           time.Duration
 	SchemaCacheTTL        time.Duration
-	RateLimitRPS          float64
-	RateLimitBurst        int
-	LoginMaxFailures      int
+	RateLimitRPS             float64
+	RateLimitBurst           int
+	LoginMaxFailures         int
+	BrowseDefaultPageSize    int
+	BrowseMaxPageSize        int
+	BrowseMaxPayloadBytes    int64
+	BrowseCellPreviewBytes   int
+	BrowseMaxCellDetailBytes int
+	BrowseMaxOffset          int64
+	BrowseTimeout            time.Duration
+	BrowseCountTimeout       time.Duration
 }
 
 // LoadFromEnv reads configuration from environment variables with safe defaults.
@@ -101,9 +117,17 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		PoolMaxGlobal:         DefaultPoolMaxGlobal,
 		PoolIdleTTL:           DefaultPoolIdleTTL,
 		SchemaCacheTTL:        DefaultSchemaCacheTTL,
-		RateLimitRPS:          DefaultRateLimitRPS,
-		RateLimitBurst:        DefaultRateLimitBurst,
-		LoginMaxFailures:      DefaultLoginMaxFailures,
+		RateLimitRPS:             DefaultRateLimitRPS,
+		RateLimitBurst:           DefaultRateLimitBurst,
+		LoginMaxFailures:         DefaultLoginMaxFailures,
+		BrowseDefaultPageSize:    DefaultBrowseDefaultPageSize,
+		BrowseMaxPageSize:        DefaultBrowseMaxPageSize,
+		BrowseMaxPayloadBytes:    DefaultBrowseMaxPayloadBytes,
+		BrowseCellPreviewBytes:   DefaultBrowseCellPreviewBytes,
+		BrowseMaxCellDetailBytes: DefaultBrowseMaxCellDetailBytes,
+		BrowseMaxOffset:          DefaultBrowseMaxOffset,
+		BrowseTimeout:            DefaultBrowseTimeout,
+		BrowseCountTimeout:       DefaultBrowseCountTimeout,
 	}
 
 	if v, ok := lookup("APP_LISTEN_ADDR"); ok && strings.TrimSpace(v) != "" {
@@ -344,6 +368,97 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.LoginMaxFailures < 1 || cfg.LoginMaxFailures > 100 {
 		return Config{}, errors.New("APP_LOGIN_MAX_FAILURES must be between 1 and 100")
+	}
+
+	if v, ok := lookup("APP_BROWSE_DEFAULT_PAGE_SIZE"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_DEFAULT_PAGE_SIZE: %w", err)
+		}
+		cfg.BrowseDefaultPageSize = n
+	}
+	if cfg.BrowseDefaultPageSize < 1 || cfg.BrowseDefaultPageSize > 1000 {
+		return Config{}, errors.New("APP_BROWSE_DEFAULT_PAGE_SIZE must be between 1 and 1000")
+	}
+
+	if v, ok := lookup("APP_BROWSE_MAX_PAGE_SIZE"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_MAX_PAGE_SIZE: %w", err)
+		}
+		cfg.BrowseMaxPageSize = n
+	}
+	if cfg.BrowseMaxPageSize < 10 || cfg.BrowseMaxPageSize > 1000 {
+		return Config{}, errors.New("APP_BROWSE_MAX_PAGE_SIZE must be between 10 and 1000")
+	}
+	if cfg.BrowseDefaultPageSize > cfg.BrowseMaxPageSize {
+		return Config{}, errors.New("APP_BROWSE_DEFAULT_PAGE_SIZE must be <= APP_BROWSE_MAX_PAGE_SIZE")
+	}
+
+	if v, ok := lookup("APP_BROWSE_MAX_PAYLOAD_BYTES"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_MAX_PAYLOAD_BYTES: %w", err)
+		}
+		cfg.BrowseMaxPayloadBytes = n
+	}
+	if cfg.BrowseMaxPayloadBytes < 65536 || cfg.BrowseMaxPayloadBytes > (16<<20) {
+		return Config{}, errors.New("APP_BROWSE_MAX_PAYLOAD_BYTES must be between 65536 and 16777216")
+	}
+
+	if v, ok := lookup("APP_BROWSE_CELL_PREVIEW_BYTES"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_CELL_PREVIEW_BYTES: %w", err)
+		}
+		cfg.BrowseCellPreviewBytes = n
+	}
+	if cfg.BrowseCellPreviewBytes < 256 || cfg.BrowseCellPreviewBytes > 65536 {
+		return Config{}, errors.New("APP_BROWSE_CELL_PREVIEW_BYTES must be between 256 and 65536")
+	}
+
+	if v, ok := lookup("APP_BROWSE_MAX_CELL_DETAIL_BYTES"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_MAX_CELL_DETAIL_BYTES: %w", err)
+		}
+		cfg.BrowseMaxCellDetailBytes = n
+	}
+	if cfg.BrowseMaxCellDetailBytes < 4096 || cfg.BrowseMaxCellDetailBytes > (4<<20) {
+		return Config{}, errors.New("APP_BROWSE_MAX_CELL_DETAIL_BYTES must be between 4096 and 4194304")
+	}
+
+	if v, ok := lookup("APP_BROWSE_MAX_OFFSET"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_MAX_OFFSET: %w", err)
+		}
+		cfg.BrowseMaxOffset = n
+	}
+	if cfg.BrowseMaxOffset < 100 || cfg.BrowseMaxOffset > 100000 {
+		return Config{}, errors.New("APP_BROWSE_MAX_OFFSET must be between 100 and 100000")
+	}
+
+	if v, ok := lookup("APP_BROWSE_TIMEOUT"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_TIMEOUT: %w", err)
+		}
+		cfg.BrowseTimeout = d
+	}
+	if cfg.BrowseTimeout < time.Second || cfg.BrowseTimeout > 60*time.Second {
+		return Config{}, errors.New("APP_BROWSE_TIMEOUT must be between 1s and 60s")
+	}
+
+	if v, ok := lookup("APP_BROWSE_COUNT_TIMEOUT"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid APP_BROWSE_COUNT_TIMEOUT: %w", err)
+		}
+		cfg.BrowseCountTimeout = d
+	}
+	if cfg.BrowseCountTimeout < time.Second || cfg.BrowseCountTimeout > 30*time.Second {
+		return Config{}, errors.New("APP_BROWSE_COUNT_TIMEOUT must be between 1s and 30s")
 	}
 
 	return cfg, nil

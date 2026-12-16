@@ -61,6 +61,7 @@ function SchemaBranch({
   onNavigate?: () => void;
 }) {
   const params = useParams();
+  const openTableTab = useWorkspaceStore((s) => s.openTableTab);
   const tablesQuery = useTablesQuery(connectionId, schemaName, expanded);
   const tables = React.useMemo(() => tablesQuery.data?.tables ?? [], [tablesQuery.data]);
   const filteredTables = React.useMemo(() => {
@@ -114,7 +115,10 @@ function SchemaBranch({
                   <li key={tbl.name}>
                     <Link
                       to={`/connections/${encodeURIComponent(connectionId)}/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tbl.name)}`}
-                      onClick={onNavigate}
+                      onClick={() => {
+                        openTableTab({ connectionId, schema: schemaName, table: tbl.name });
+                        onNavigate?.();
+                      }}
                       className={cn(
                         "flex min-h-8 items-center justify-between gap-2 rounded-md px-2 py-1 text-xs transition-[background-color,color] duration-150 ease-out",
                         isSelected

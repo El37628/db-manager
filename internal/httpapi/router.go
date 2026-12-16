@@ -10,6 +10,7 @@ import (
 
 	"github.com/db-manager/db-manager/internal/audit"
 	"github.com/db-manager/db-manager/internal/auth"
+	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
@@ -34,6 +35,7 @@ type RouterOptions struct {
 	ConnectionsService *connections.Service
 	PoolRegistry       *connections.PoolRegistry
 	SchemaService      *schema.Service
+	BrowseService      *browse.Service
 	AuditRecorder      *audit.Recorder
 	CookiePolicy       CookiePolicy
 	RateLimiter        *auth.IPRateLimiter
@@ -62,7 +64,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 
 	version := opts.Version
 	if version == "" {
-		version = "0.2.0-dev"
+		version = "0.3.0-dev"
 	}
 
 	deps := &phase2Deps{
@@ -70,6 +72,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		connSvc:   opts.ConnectionsService,
 		poolReg:   opts.PoolRegistry,
 		schemaSvc: opts.SchemaService,
+		browseSvc: opts.BrowseService,
 		auditRec:  opts.AuditRecorder,
 		cookies:   opts.CookiePolicy,
 	}
@@ -80,7 +83,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		v1.GET("/health", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
-				"phase":   2,
+				"phase":   3,
 				"version": version,
 			})
 		})
@@ -141,6 +144,12 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 					authed.GET("/connections/:id/schemas", deps.handleListSchemas)
 					authed.GET("/connections/:id/tables", deps.handleListTables)
 					authed.GET("/connections/:id/table-metadata", deps.handleTableMetadata)
+				}
+
+				if opts.BrowseService != nil {
+					authed.POST("/connections/:id/browse", deps.handleBrowsePage)
+					authed.POST("/connections/:id/browse/cell", deps.handleBrowseCell)
+					authed.POST("/connections/:id/browse/count", deps.handleBrowseCount)
 				}
 
 				adminUsers := authed.Group("")

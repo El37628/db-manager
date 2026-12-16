@@ -235,6 +235,9 @@ def main() -> int:
 
         aside.get_by_role("link", name="order_items").click()
         page.locator("#main-content h1", has_text="dbmanager_sandbox.order_items").wait_for()
+        structure_btn = page.get_by_role("button", name="Structure", exact=True)
+        if structure_btn.count() > 0:
+            structure_btn.click()
         page.get_by_text("Estimated", exact=True).wait_for()
         page.get_by_text("order_id, line_no", exact=True).wait_for()
         page.get_by_text("fk_order_items_order", exact=True).wait_for()

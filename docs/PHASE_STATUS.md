@@ -95,3 +95,47 @@ This log tracks each implementation phase defined in [database-manager-implement
   - `docs/security/THREAT_MODEL.md`
 - Completion criteria satisfied: yes
 - Checkpoint commit (if applicable): Phase 2 checkpoint on `afk/2026-12-16`
+
+---
+
+## Phase 3 — High-performance table browser (core differentiator)
+
+- Status: `Passed`
+- Implemented scope:
+  - Dialect quoting, lossless browsing config limits, and query planner (`internal/database/mysql/quote.go`, `internal/config/config.go`, `internal/browse/{types,filter,cursor,planner,service}.go`): identifier/table backtick quoting with NUL rejection, deterministic PK/non-null UNIQUE keyset cursor planning (single-column, uniform composite tuple, mixed-direction disjunction, and bounded keyless offset fallback with UI warning), portable `LIKE ? ESCAPE '!'` pattern escaping, HMAC-SHA256 actor/table/sort/filter-bound cursors, lossless `*sql.RawBytes` string scanning preserving UInt64/Decimal precision and binary/NULL/empty states, SQL `LEFT`/`SUBSTRING` + `OCTET_LENGTH` preview truncation keeping sort/key columns intact, `4 MiB` response payload guard preserving `HasNext`, explicit `/browse/count` separation (zero automatic `COUNT(*)`), and lazy `/browse/cell` full reads up to `1 MiB`.
+  - HTTP API, router, and OpenAPI (`internal/httpapi/{handlers_phase3,handlers_phase2,router}.go`, `internal/app/app.go`, `api/openapi.yaml`): `POST /api/v1/connections/:id/browse`, `/browse/cell`, `/browse/count` protected by authenticated session, CSRF, rate limits, and connection `read` RBAC; updated `/health` phase to `3` and OpenAPI `0.3.0`.
+  - Virtualized browser UI & bounded page cache (`web/src/lib/dom/virtual-layout.ts`, `web/src/features/browse/{page-cache,FilterBar,CellInspectorDialog,ColumnVisibilityDialog,TableDataGrid,TableWorkspacePage}.tsx`, `web/src/stores/workspace-store.ts`, `web/src/app/{App,WorkspaceLayout}.tsx`, `web/src/features/explorer/{TableStructurePage,SidebarContent}.tsx`): TanStack Table v8 + dual-axis `@tanstack/react-virtual` grid using CSSOM refs (zero inline `style={{` attributes under strict `style-src 'self'` CSP), lossless NULL/empty/binary/truncated badges, multi-clause server-side filter builder, column visibility/width dialog, lazy cell detail modal, opt-in exact count action, Data/Structure toggle, LRU tab page cache (`max 5 pages/tab`, `8 MiB/tab`, `32 MiB global`), and up to `8` closable dynamic table tabs with cache eviction.
+  - Fixtures, benchmark harness, and multi-layer test suite (`tests/fixtures/init-db.sql`, `cmd/benchseed/main.go`, `cmd/benchrun/main.go`, `internal/browse/browse_test.go`, `tests/integration/phase3_browse_test.go`, `web/src/features/browse/__tests__/browse.test.tsx`, `tests/e2e/phase3_verify.py`, `scripts/phase3-gate.sh`).
+- Explicitly deferred scope:
+  - Controlled Monaco SQL editor with query timeouts, result export, and cancel/kill propagation (Phase 4).
+  - Row/cell editing with optimistic locking and structured alter builder (Phase 5).
+  - Streaming CSV/JSON import/export spool and OpenTelemetry observability (Phases 6–8).
+- Validation window started after implementation completed: yes
+- Commands executed and results:
+  - `PHASE3_SCREENSHOT_DIR=/home/findteam/.gemini/antigravity/brain/e5116c7a-1b3a-4504-8cef-589ab4ed74b3/scratch/phase3 PHASE3_BENCH_JSON=/home/findteam/.gemini/antigravity/brain/e5116c7a-1b3a-4504-8cef-589ab4ed74b3/scratch/phase3/bench-mysql.json PHASE3_BENCH_MD=/home/findteam/.gemini/antigravity/brain/e5116c7a-1b3a-4504-8cef-589ab4ed74b3/scratch/phase3/bench-mysql.md ./scripts/phase3-gate.sh`: PASSED (exit 0, `1m37s`)
+    - `[1/8] npm --prefix web run lint && typecheck && test && build`: PASSED (ESLint 0 errors/warnings; `tsc -b --noEmit` 0 errors; Vitest `6` files / `16/16` tests passed in `1.81s`; Vite build `562.61 kB` / `163.02 kB` gzip JS, `43.96 kB` / `8.14 kB` gzip CSS).
+    - `[2/8] go vet` & `go test -race -count=1 -v ./cmd/... ./internal/... ./migrations/... ./web` & binary builds (`db-manager`, `benchseed`, `benchrun`): PASSED (`internal/app` `1.094s`, `internal/auth` `3.271s`, `internal/browse` `1.012s`, `internal/config` `1.012s`, `internal/connections` `1.086s`, `internal/httpapi` `1.896s`, `internal/observability` `1.011s`, `internal/policy` `1.012s`, `internal/storage` `1.083s`).
+    - `[3/8] Static security & UI skill checks`: PASSED (zero unsafe DOM/dialog APIs, zero `transition-all`/`100vw`/`100vh`/`style={{`, zero `0.0.0.0` test listeners).
+    - `[4/8] & [5/8] docker compose --profile dbs up -d --wait` + `DB_INTEGRATION=1 go test -race -count=1 -v ./tests/integration/...`: PASSED (`TestPhase2LiveMySQLAndMariaDBIntegration` `0.19s` and `TestPhase3LiveMySQLAndMariaDBBrowse` `0.16s`, total `1.357s`).
+    - `[6/8] ./bin/benchseed --tiers 100k,1m` + `./bin/benchrun --iterations 30`: PASSED against live MySQL `8.4.9` (`1m_indexed_first_page`: `0.81 ms` p50 / `1.07 ms` p95; `1m_indexed_deep_keyset`: `0.88 ms` p50 / `1.13 ms` p95; `1m_filtered_indexed_sort`: `1.23 ms` p50 / `1.60 ms` p95; `10k_keyless_offset_fallback`: `0.75 ms` p50 / `1.03 ms` p95; `wide_250_cols`: `4.74 ms` p50 / `5.20 ms` p95; `large_cells_64k_stress`: `2.66 ms` p50 / `3.21 ms` p95, `976,584 B` bounded payload; Go heap `3.11 MiB`; zero auto `COUNT(*)`).
+    - `[7/8] /home/findteam/.pyenv/shims/python tests/e2e/phase3_verify.py`: PASSED (lossless `edge_data_types`, lazy `/browse/cell` modal, `LIKE` wildcard filter escaping, server sort, opt-in `/browse/count`, `100k` Next/Prev cursor pagination, keyless offset warning, dynamic tab close cache eviction, MariaDB browse, and `320/768/1440px` × Light/Dark zero overflow; `0` console, page, HTTP, external, or CSP errors).
+    - `[8/8] /home/findteam/.pyenv/shims/python tests/e2e/phase2_verify.py`: PASSED (full Phase 2 Playwright regression suite with `0` errors).
+- Visual screenshot inspection:
+  - Inspected `01-browse-desktop-light.png`, `02-browse-cell-inspector.png`, `03-browse-desktop-dark.png`, and `04-browse-mobile-320.png` directly; verified crisp light/dark token contrast, legible lossless cell badges, readable cell inspector dialog, and zero horizontal overflow on `320px` mobile.
+- Defects fixed in validation window:
+  1. `web/package.json`: pinned `@tanstack/react-table@^8.21.3` (initial unpinned install resolved v9 incompatible with v8 table APIs).
+  2. `web/src/features/browse/TableDataGrid.tsx`: wrapped `observeElementRect` with `observeGridViewportRect` falling back when jsdom reports `{ width: 0, height: 0 }` so dual-axis virtualized cells render in Vitest.
+  3. `web/src/features/explorer/__tests__/explorer.test.tsx`: included mocked `csrf_token` on `/api/v1/auth/me` and `/api/v1/auth/csrf` for authenticated `POST /browse` requests.
+  4. `cmd/benchseed/main.go`: changed `seedWideTable` 250-column schema to mix `INT`, `TEXT`, and ASCII `VARCHAR(16)` so InnoDB inline row size stays below the `8,126`-byte limit (`Error 1118`).
+  5. `web/src/features/browse/TableWorkspacePage.tsx` & `tests/e2e/phase{2,3}_verify.py`: added `key={tabId}` remount wrapper (`TableWorkspaceInner`) eliminating stale cross-table cursor fetches (`net::ERR_ABORTED`) on route switch, tightened Playwright `exact=True` button/link locators, and awaited `networkidle` before cross-table navigation.
+- Regression rerun results:
+  - `./scripts/phase3-gate.sh` ran cleanly from `[1/8]` through `[8/8]` after the final edit (`exit 0`, `0` failures).
+- Limitations or unavailable infrastructure:
+  - `10m` and `100m` row tiers were not seeded locally on the Docker fixture (explicitly documented in `docs/performance/PHASE3_BENCHMARKS.md`).
+- Evidence / logs / benchmark artifacts:
+  - `scripts/phase3-gate.sh`
+  - `tests/integration/phase3_browse_test.go`
+  - `tests/e2e/phase3_verify.py`
+  - `docs/performance/PHASE3_BENCHMARKS.md`
+- Completion criteria satisfied: yes
+- Checkpoint commit (if applicable): Phase 3 checkpoint on `afk/2026-12-16`

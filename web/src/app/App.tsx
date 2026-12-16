@@ -3,9 +3,9 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { NotFoundPage } from "@/app/NotFoundPage";
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { AuthGate } from "@/features/auth/AuthGate";
+import { TableWorkspacePage } from "@/features/browse/TableWorkspacePage";
 import { ConnectionsPage } from "@/features/connections/ConnectionsPage";
 import { SqlWorkspacePage } from "@/features/editor/SqlWorkspacePage";
-import { TableStructurePage } from "@/features/explorer/TableStructurePage";
 import { WorkspaceOverviewPage } from "@/features/explorer/WorkspaceOverviewPage";
 import { JobsPage } from "@/features/jobs/JobsPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
@@ -20,7 +20,7 @@ export function AppRoutes() {
           <Route path="connections" element={<ConnectionsPage />} />
           <Route
             path="connections/:connectionId/schemas/:schema/tables/:table"
-            element={<TableStructurePage />}
+            element={<TableWorkspacePage />}
           />
           <Route path="sql" element={<SqlWorkspacePage />} />
           <Route path="jobs" element={<JobsPage />} />

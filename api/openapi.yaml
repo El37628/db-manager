@@ -1,12 +1,12 @@
 openapi: 3.1.0
 info:
   title: DB Manager API
-  version: 0.2.0
+  version: 0.3.0
   description: >
     Self-hosted MySQL/MariaDB administration API.
-    Phase 2 activates authentication, CSRF protection, encrypted connection profiles,
-    bounded connection pooling, and privileges-aware schema discovery.
-    Raw SQL execution, row writes, and background jobs remain disabled until Phases 3–6.
+    Phase 3 adds bounded keyset/offset table browsing, lossless projection,
+    lazy full-cell reads, and opt-in count queries alongside Phase 2 auth and discovery.
+    Raw SQL execution, row writes, and background jobs remain disabled until Phases 4–6.
 servers:
   - url: /api/v1
     description: Same-origin API prefix
@@ -238,6 +238,77 @@ paths:
       responses:
         "200":
           description: Table structure metadata
+  /connections/{id}/browse:
+    post:
+      summary: Browse bounded paginated table or view rows using indexed keyset or bounded offset pagination
+      operationId: browseTablePage
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrowsePageRequest"
+      responses:
+        "200":
+          description: Bounded paginated table slice without automatic COUNT(*)
+        "400":
+          description: Invalid filter/sort/cursor request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Offset limit or result budget exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /connections/{id}/browse/cell:
+    post:
+      summary: Fetch full bounded cell content lazily by deterministic row key
+      operationId: browseCellDetail
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrowseCellRequest"
+      responses:
+        "200":
+          description: Full bounded cell payload
+        "422":
+          description: Object lacks a non-nullable primary or unique key
+  /connections/{id}/browse/count:
+    post:
+      summary: Compute opt-in estimated or exact row count for a table/filter scope
+      operationId: browseTableCount
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrowseCountRequest"
+      responses:
+        "200":
+          description: Estimated or exact count result
   /connections/{id}/grants:
     get:
       summary: List user grants for connection (admin-only)
@@ -330,10 +401,86 @@ components:
           enum: [ok]
         phase:
           type: integer
-          example: 2
+          example: 3
         version:
           type: string
-          example: 0.2.0-dev
+          example: 0.3.0-dev
+    BrowsePageRequest:
+      type: object
+      required: [schema, table]
+      properties:
+        schema:
+          type: string
+        table:
+          type: string
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        cursor:
+          type: string
+        direction:
+          type: string
+          enum: [next, prev]
+        columns:
+          type: array
+          items:
+            type: string
+        sort:
+          type: array
+          items:
+            type: object
+            properties:
+              column:
+                type: string
+              direction:
+                type: string
+                enum: [asc, desc]
+        filters:
+          type: array
+          items:
+            type: object
+            properties:
+              column:
+                type: string
+              operator:
+                type: string
+                enum: [eq, neq, lt, lte, gt, gte, contains, starts_with, is_null, is_not_null, in]
+              value:
+                type: string
+              values:
+                type: array
+                items:
+                  type: string
+    BrowseCellRequest:
+      type: object
+      required: [schema, table, column, row_key]
+      properties:
+        schema:
+          type: string
+        table:
+          type: string
+        column:
+          type: string
+        row_key:
+          type: object
+          additionalProperties:
+            type: string
+    BrowseCountRequest:
+      type: object
+      required: [schema, table, mode]
+      properties:
+        schema:
+          type: string
+        table:
+          type: string
+        mode:
+          type: string
+          enum: [estimated, exact]
+        filters:
+          type: array
+          items:
+            type: object
     ReadinessResponse:
       type: object
       required: [status, storage]

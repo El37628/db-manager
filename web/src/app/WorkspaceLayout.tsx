@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
   Sun,
   User,
+  X,
 } from "lucide-react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +43,7 @@ export function WorkspaceLayout() {
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
   const toggleSidebarCollapsed = useWorkspaceStore((s) => s.toggleSidebarCollapsed);
   const setMobileNavOpen = useWorkspaceStore((s) => s.setMobileNavOpen);
+  const closeTab = useWorkspaceStore((s) => s.closeTab);
 
   const mobileMenuBtnRef = React.useRef<HTMLButtonElement | null>(null);
   const mainRef = React.useRef<HTMLElement | null>(null);
@@ -62,11 +64,23 @@ export function WorkspaceLayout() {
   }, [location.pathname, setMobileNavOpen]);
 
   const activeTabIndex = React.useMemo(() => {
+    const exact = tabs.findIndex((t) => t.path === location.pathname);
+    if (exact >= 0) {
+      return exact;
+    }
     const idx = tabs.findIndex((t) =>
       t.path === "/" ? location.pathname === "/" : location.pathname.startsWith(t.path),
     );
     return idx >= 0 ? idx : 0;
   }, [tabs, location.pathname]);
+
+  const handleCloseTab = (tabId: string) => {
+    const isActive = tabs[activeTabIndex]?.id === tabId;
+    const nextPath = closeTab(tabId);
+    if (isActive && nextPath) {
+      navigate(nextPath);
+    }
+  };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (tabs.length === 0) {
@@ -238,26 +252,44 @@ export function WorkspaceLayout() {
                 {tabs.map((tab, idx) => {
                   const selected = idx === activeTabIndex;
                   return (
-                    <button
+                    <div
                       key={tab.id}
-                      ref={(el) => {
-                        tabRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      tabIndex={selected ? 0 : -1}
-                      onClick={() => navigate(tab.path)}
-                      onKeyDown={(e) => handleTabKeyDown(e, idx)}
                       className={cn(
-                        "relative flex h-10 shrink-0 items-center whitespace-nowrap border-b-2 px-3 text-[0.8125rem] font-medium transition-[color,border-color] duration-150 ease-out cursor-pointer",
-                        selected
-                          ? "border-accent text-ink"
-                          : "border-transparent text-ink-secondary hover:text-ink",
+                        "relative flex h-10 shrink-0 items-center border-b-2 transition-[border-color] duration-150 ease-out",
+                        selected ? "border-accent" : "border-transparent",
                       )}
                     >
-                      {tab.label}
-                    </button>
+                      <button
+                        ref={(el) => {
+                          tabRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        tabIndex={selected ? 0 : -1}
+                        onClick={() => navigate(tab.path)}
+                        onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                        className={cn(
+                          "flex h-full items-center whitespace-nowrap px-3 text-[0.8125rem] font-medium transition-[color] duration-150 ease-out cursor-pointer",
+                          tab.closable ? "pe-1.5 max-w-44 truncate" : "",
+                          selected
+                            ? "text-ink"
+                            : "text-ink-secondary hover:text-ink",
+                        )}
+                      >
+                        <span className="truncate">{tab.label}</span>
+                      </button>
+                      {tab.closable ? (
+                        <button
+                          type="button"
+                          aria-label={`Close ${tab.label} tab`}
+                          onClick={() => handleCloseTab(tab.id)}
+                          className="me-1 inline-flex size-6 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
+                        >
+                          <X className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>

@@ -7,11 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/ui/state-panel";
 import { ApiClientError, fetchTableMetadata } from "@/lib/api/client";
-import { useDocumentTitle, useTableMetadataQuery } from "@/lib/api/queries";
+import { useTableMetadataQuery } from "@/lib/api/queries";
 import { formatBytes, formatNumber } from "@/lib/formatters/format";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
-export function TableStructurePage() {
+export function TableStructurePage({ embedded = false }: { embedded?: boolean } = {}) {
   const { connectionId, schema, table } = useParams();
   const queryClient = useQueryClient();
   const density = useWorkspaceStore((s) => s.density);
@@ -21,12 +21,21 @@ export function TableStructurePage() {
   const [refreshing, setRefreshing] = React.useState(false);
 
   React.useEffect(() => {
-    if (connectionId) {
+    if (!embedded && connectionId) {
       setActiveConnectionId(connectionId);
     }
-  }, [connectionId, setActiveConnectionId]);
+  }, [embedded, connectionId, setActiveConnectionId]);
 
-  useDocumentTitle(table ? `${table} — Structure` : "Table structure");
+  const docTitle = embedded
+    ? undefined
+    : table
+      ? `${table} — Structure`
+      : "Table structure";
+  React.useEffect(() => {
+    if (docTitle) {
+      document.title = `${docTitle} — DB Manager`;
+    }
+  }, [docTitle]);
 
   const metaQuery = useTableMetadataQuery(connectionId, schema, table);
 
@@ -73,49 +82,51 @@ export function TableStructurePage() {
 
   return (
     <div className={density === "compact" ? "space-y-4" : "space-y-6"}>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-1.5">
-          <Link
-            to="/connections"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-fg hover:underline"
-          >
-            <ArrowLeft className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-            <span>Back to connections</span>
-          </Link>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[1.375rem] font-semibold leading-[1.25] tracking-[-0.015em] text-ink [overflow-wrap:anywhere]">
-              <bdi>{meta.schema}</bdi>.<bdi>{meta.table.name}</bdi>
-            </h1>
-            <Badge tone="neutral">
-              {isView ? (
-                <Eye className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-              ) : (
-                <Table2 className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-              )}
-              <span>{isView ? "View" : "Base table"}</span>
-            </Badge>
+      {!embedded ? (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-1.5">
+            <Link
+              to="/connections"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-fg hover:underline"
+            >
+              <ArrowLeft className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <span>Back to connections</span>
+            </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-[1.375rem] font-semibold leading-[1.25] tracking-[-0.015em] text-ink [overflow-wrap:anywhere]">
+                <bdi>{meta.schema}</bdi>.<bdi>{meta.table.name}</bdi>
+              </h1>
+              <Badge tone="neutral">
+                {isView ? (
+                  <Eye className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <Table2 className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>{isView ? "View" : "Base table"}</span>
+              </Badge>
+            </div>
+            {meta.table.comment ? (
+              <p className="text-sm text-ink-secondary max-w-[68ch]">
+                <bdi>{meta.table.comment}</bdi>
+              </p>
+            ) : null}
           </div>
-          {meta.table.comment ? (
-            <p className="text-sm text-ink-secondary max-w-[68ch]">
-              <bdi>{meta.table.comment}</bdi>
-            </p>
-          ) : null}
-        </div>
 
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={refreshing}
-          onClick={() => void handleRefresh()}
-        >
-          <RefreshCw
-            className={refreshing ? "size-3.5 shrink-0 animate-spin" : "size-3.5 shrink-0"}
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          Refresh metadata
-        </Button>
-      </div>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void handleRefresh()}
+          >
+            <RefreshCw
+              className={refreshing ? "size-3.5 shrink-0 animate-spin" : "size-3.5 shrink-0"}
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+            Refresh metadata
+          </Button>
+        </div>
+      ) : null}
 
       <Card>
         <CardHeader>

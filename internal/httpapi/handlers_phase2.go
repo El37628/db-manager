@@ -9,6 +9,7 @@ import (
 
 	"github.com/db-manager/db-manager/internal/audit"
 	"github.com/db-manager/db-manager/internal/auth"
+	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/database"
 	"github.com/db-manager/db-manager/internal/policy"
@@ -22,6 +23,7 @@ type phase2Deps struct {
 	connSvc   *connections.Service
 	poolReg   *connections.PoolRegistry
 	schemaSvc *schema.Service
+	browseSvc *browse.Service
 	auditRec  *audit.Recorder
 	cookies   CookiePolicy
 }
