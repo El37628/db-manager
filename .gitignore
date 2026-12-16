@@ -1,0 +1,34 @@
+# Build & binary outputs
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+
+# Internal runtime state & SQLite files
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Embedded frontend build artifacts (keep .gitkeep so go:embed compiles on clean clone)
+/web/dist/*
+!/web/dist/.gitkeep
+
+# Frontend dependencies & caches
+/web/node_modules/
+/web/.vite/
+/web/coverage/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+/secrets/
+
+# Editor / OS
+.DS_Store
+Thumbs.db

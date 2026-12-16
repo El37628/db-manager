@@ -1,0 +1,259 @@
+import * as React from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  Loader2,
+  Menu,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Shield,
+  Sun,
+} from "lucide-react";
+import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Drawer } from "@/components/ui/drawer";
+import { SidebarContent } from "@/features/explorer/SidebarContent";
+import { useReadinessQuery } from "@/lib/api/queries";
+import { cn } from "@/lib/utils";
+import { useWorkspaceStore } from "@/stores/workspace-store";
+
+export function WorkspaceLayout() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const resolvedTheme = useWorkspaceStore((s) => s.resolvedTheme);
+  const density = useWorkspaceStore((s) => s.density);
+  const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
+  const mobileNavOpen = useWorkspaceStore((s) => s.mobileNavOpen);
+  const tabs = useWorkspaceStore((s) => s.tabs);
+  const liveAnnouncement = useWorkspaceStore((s) => s.liveAnnouncement);
+  const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
+  const toggleSidebarCollapsed = useWorkspaceStore((s) => s.toggleSidebarCollapsed);
+  const setMobileNavOpen = useWorkspaceStore((s) => s.setMobileNavOpen);
+
+  const mobileMenuBtnRef = React.useRef<HTMLButtonElement | null>(null);
+  const mainRef = React.useRef<HTMLElement | null>(null);
+  const tabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const isFirstRenderRef = React.useRef(true);
+
+  const readinessQuery = useReadinessQuery();
+
+  React.useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+    setMobileNavOpen(false);
+    mainRef.current?.focus();
+  }, [location.pathname, setMobileNavOpen]);
+
+  const activeTabIndex = React.useMemo(() => {
+    const idx = tabs.findIndex((t) =>
+      t.path === "/" ? location.pathname === "/" : location.pathname.startsWith(t.path),
+    );
+    return idx >= 0 ? idx : 0;
+  }, [tabs, location.pathname]);
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (tabs.length === 0) {
+      return;
+    }
+    let nextIdx = -1;
+    if (event.key === "ArrowRight") {
+      nextIdx = (index + 1) % tabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = tabs.length - 1;
+    }
+    if (nextIdx >= 0) {
+      event.preventDefault();
+      const targetTab = tabs[nextIdx];
+      if (targetTab) {
+        tabRefs.current[nextIdx]?.focus();
+        navigate(targetTab.path);
+      }
+    }
+  };
+
+  return (
+    <div
+      data-density={density}
+      className="flex min-h-dvh w-full flex-col bg-canvas text-ink"
+    >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-50 focus:rounded-md focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-accent-ink"
+      >
+        Skip to main content
+      </a>
+
+      <div
+        inert={mobileNavOpen || undefined}
+        className="flex min-h-dvh w-full flex-col"
+      >
+        <header className="sticky top-0 z-30 flex h-12 w-full shrink-0 items-center justify-between gap-2 border-b border-line bg-surface ps-2 pe-2 sm:ps-3 sm:pe-3">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <Button
+              ref={mobileMenuBtnRef}
+              variant="ghost"
+              size="icon"
+              className="lg:hidden"
+              aria-label="Open navigation menu"
+              aria-expanded={mobileNavOpen}
+              onClick={() => setMobileNavOpen(true)}
+            >
+              <Menu className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon"
+              className="hidden lg:inline-flex"
+              aria-label={sidebarCollapsed ? "Expand explorer sidebar" : "Collapse explorer sidebar"}
+              aria-expanded={!sidebarCollapsed}
+              onClick={toggleSidebarCollapsed}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <PanelLeftClose className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              )}
+            </Button>
+
+            <Link
+              to="/"
+              className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-ink hover:bg-hover transition-[background-color] duration-150 ease-out"
+            >
+              <Database className="size-4 shrink-0 text-accent-fg" strokeWidth={1.5} aria-hidden="true" />
+              <span className="truncate text-sm font-semibold tracking-[-0.01em]">
+                DB Manager
+              </span>
+            </Link>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <Badge tone="neutral" className="hidden sm:inline-flex">
+              <Shield className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <span>Read-only shell</span>
+            </Badge>
+
+            {readinessQuery.isPending ? (
+              <Badge tone="neutral">
+                <Loader2 className="size-3 shrink-0 animate-spin" strokeWidth={1.5} aria-hidden="true" />
+                <span>Checking</span>
+              </Badge>
+            ) : readinessQuery.isError ? (
+              <Badge tone="danger">
+                <AlertTriangle className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>Offline</span>
+              </Badge>
+            ) : (
+              <Badge tone="success">
+                <CheckCircle2 className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>Ready</span>
+              </Badge>
+            )}
+
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={
+                resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme"
+              }
+              onClick={toggleTheme}
+            >
+              {resolvedTheme === "dark" ? (
+                <Sun className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <Moon className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              )}
+            </Button>
+          </div>
+        </header>
+
+        <div className="flex min-h-0 w-full flex-1">
+          {!sidebarCollapsed ? (
+            <aside
+              aria-label="Workspace explorer"
+              className="hidden lg:flex w-64 shrink-0 flex-col border-e border-line bg-sidebar p-3 overflow-y-auto overscroll-contain-panel"
+            >
+              <SidebarContent idPrefix="desktop" />
+            </aside>
+          ) : null}
+
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="border-b border-line bg-surface">
+              <div
+                role="tablist"
+                aria-label="Workspace views"
+                className="flex items-center gap-1 overflow-x-auto px-3 sm:px-4"
+              >
+                {tabs.map((tab, idx) => {
+                  const selected = idx === activeTabIndex;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        tabRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => navigate(tab.path)}
+                      onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                      className={cn(
+                        "relative flex h-10 shrink-0 items-center whitespace-nowrap border-b-2 px-3 text-[0.8125rem] font-medium transition-[color,border-color] duration-150 ease-out cursor-pointer",
+                        selected
+                          ? "border-accent text-ink"
+                          : "border-transparent text-ink-secondary hover:text-ink",
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <main
+              id="main-content"
+              ref={mainRef}
+              tabIndex={-1}
+              className={cn(
+                "flex-1 min-w-0 outline-none",
+                density === "compact" ? "p-3 sm:p-4" : "p-4 sm:p-6",
+              )}
+            >
+              <div className="mx-auto w-full max-w-6xl">
+                <Outlet />
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+
+      <Drawer
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        title="Workspace explorer"
+        returnFocusTo={mobileMenuBtnRef}
+      >
+        <SidebarContent
+          idPrefix="mobile"
+          onNavigate={() => setMobileNavOpen(false)}
+        />
+      </Drawer>
+
+      <div role="status" aria-live="polite" className="sr-only">
+        {liveAnnouncement}
+      </div>
+    </div>
+  );
+}

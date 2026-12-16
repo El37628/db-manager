@@ -1,0 +1,14 @@
+.git
+.afk
+bin
+data
+secrets
+web/node_modules
+web/dist
+web/coverage
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

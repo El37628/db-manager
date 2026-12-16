@@ -1,0 +1,1 @@
+# Placeholder so go:embed all:dist compiles cleanly before frontend build artifacts exist.

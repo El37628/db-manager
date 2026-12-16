@@ -1,0 +1,117 @@
+/* Three-layer OKLCH token architecture: Primitive -> Semantic -> Theme mapping.
+ * Single theme switching mechanism via `.dark` on documentElement.
+ */
+
+:root {
+  /* Layer 1: Primitive Neutral Ramp (Cool Slate, H=255deg) */
+  --slate-0: oklch(0.995 0.002 255);
+  --slate-50: oklch(0.980 0.004 255);
+  --slate-100: oklch(0.955 0.006 255);
+  --slate-200: oklch(0.915 0.009 255);
+  --slate-300: oklch(0.840 0.012 255);
+  --slate-350: oklch(0.755 0.013 255);
+  --slate-400: oklch(0.690 0.014 255);
+  --slate-500: oklch(0.550 0.015 255);
+  --slate-550: oklch(0.475 0.015 255);
+  --slate-600: oklch(0.425 0.015 255);
+  --slate-700: oklch(0.320 0.014 255);
+  --slate-800: oklch(0.240 0.013 255);
+  --slate-850: oklch(0.200 0.012 255);
+  --slate-900: oklch(0.165 0.011 255);
+  --slate-950: oklch(0.130 0.010 255);
+
+  /* Layer 1: Primitive Accent Ramp (Precision Cobalt, H=242deg, sRGB-verified) */
+  --cobalt-100: oklch(0.935 0.030 242);
+  --cobalt-300: oklch(0.775 0.110 242);
+  --cobalt-500: oklch(0.530 0.122 242);
+  --cobalt-600: oklch(0.460 0.105 242);
+  --cobalt-700: oklch(0.405 0.092 242);
+  --cobalt-900: oklch(0.265 0.060 242);
+
+  /* Layer 1: Primitive Status Ramps (>=15deg separation from Cobalt 242deg, sRGB-verified) */
+  --emerald-100: oklch(0.940 0.036 152);
+  --emerald-300: oklch(0.800 0.120 152);
+  --emerald-800: oklch(0.395 0.095 152);
+  --emerald-900: oklch(0.255 0.055 152);
+
+  --amber-100: oklch(0.945 0.040 72);
+  --amber-300: oklch(0.820 0.120 72);
+  --amber-800: oklch(0.405 0.085 72);
+  --amber-900: oklch(0.270 0.052 72);
+
+  --crimson-100: oklch(0.940 0.030 25);
+  --crimson-300: oklch(0.775 0.115 25);
+  --crimson-600: oklch(0.480 0.165 25);
+  --crimson-700: oklch(0.425 0.145 25);
+  --crimson-800: oklch(0.395 0.135 25);
+  --crimson-900: oklch(0.260 0.065 25);
+
+  /* Layer 2: Semantic Tokens (Light Appearance) */
+  --bg-canvas: var(--slate-50);
+  --bg-sidebar: var(--slate-100);
+  --bg-surface: var(--slate-0);
+  --bg-subtle: var(--slate-100);
+  --bg-hover: var(--slate-200);
+
+  --text-primary: var(--slate-950);
+  --text-secondary: var(--slate-600);
+  --text-muted: var(--slate-550);
+
+  --border-subtle: var(--slate-300);
+  --border-strong: var(--slate-500);
+
+  --accent-solid: var(--cobalt-600);
+  --accent-solid-hover: var(--cobalt-700);
+  --accent-on-solid: var(--slate-0);
+  --accent-subtle: var(--cobalt-100);
+  --accent-text: var(--cobalt-700);
+
+  --focus-ring: var(--cobalt-600);
+
+  --status-success-bg: var(--emerald-100);
+  --status-success-fg: var(--emerald-800);
+  --status-warning-bg: var(--amber-100);
+  --status-warning-fg: var(--amber-800);
+  --status-danger-bg: var(--crimson-100);
+  --status-danger-fg: var(--crimson-800);
+  --status-danger-solid: var(--crimson-600);
+  --status-danger-solid-hover: var(--crimson-700);
+
+  --scrim: oklch(0.130 0.010 255 / 0.48);
+  --shadow-overlay: 0 10px 30px oklch(0.130 0.010 255 / 0.14), 0 2px 8px oklch(0.130 0.010 255 / 0.08);
+}
+
+.dark {
+  --bg-canvas: var(--slate-900);
+  --bg-sidebar: var(--slate-850);
+  --bg-surface: var(--slate-800);
+  --bg-subtle: var(--slate-850);
+  --bg-hover: var(--slate-700);
+
+  --text-primary: var(--slate-50);
+  --text-secondary: var(--slate-300);
+  --text-muted: var(--slate-350);
+
+  --border-subtle: var(--slate-700);
+  --border-strong: var(--slate-400);
+
+  --accent-solid: var(--cobalt-600);
+  --accent-solid-hover: var(--cobalt-500);
+  --accent-on-solid: var(--slate-0);
+  --accent-subtle: var(--cobalt-900);
+  --accent-text: var(--cobalt-300);
+
+  --focus-ring: var(--cobalt-300);
+
+  --status-success-bg: var(--emerald-900);
+  --status-success-fg: var(--emerald-300);
+  --status-warning-bg: var(--amber-900);
+  --status-warning-fg: var(--amber-300);
+  --status-danger-bg: var(--crimson-900);
+  --status-danger-fg: var(--crimson-300);
+  --status-danger-solid: var(--crimson-600);
+  --status-danger-solid-hover: var(--crimson-700);
+
+  --scrim: oklch(0.080 0.008 255 / 0.65);
+  --shadow-overlay: 0 12px 32px oklch(0.050 0.006 255 / 0.45), 0 2px 8px oklch(0.050 0.006 255 / 0.30);
+}

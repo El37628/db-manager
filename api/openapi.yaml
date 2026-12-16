@@ -1,0 +1,95 @@
+openapi: 3.1.0
+info:
+  title: DB Manager API
+  version: 0.1.0
+  description: >
+    Self-hosted MySQL/MariaDB administration API.
+    Phase 1 exposes unauthenticated minimal liveness and readiness endpoints only;
+    authenticated connection, explorer, browse, query, write, job, and admin routes
+    activate across Phases 2 through 6.
+servers:
+  - url: /api/v1
+    description: Same-origin API prefix
+paths:
+  /health:
+    get:
+      summary: Process liveness check
+      operationId: getHealth
+      description: Returns minimal process liveness without revealing secrets or internal paths.
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /ready:
+    get:
+      summary: Internal storage readiness check
+      operationId: getReady
+      description: Verifies internal SQLite storage responds within timeout.
+      responses:
+        "200":
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+        "503":
+          description: Internal storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, phase, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        phase:
+          type: integer
+          example: 1
+        version:
+          type: string
+          example: 0.1.0
+    ReadinessResponse:
+      type: object
+      required: [status, storage]
+      properties:
+        status:
+          type: string
+          enum: [ready]
+        storage:
+          type: string
+          enum: [ok]
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              enum:
+                - bad_request
+                - not_found
+                - method_not_allowed
+                - payload_too_large
+                - permission_denied
+                - query_timeout
+                - result_limit
+                - stale_row
+                - unsupported_feature
+                - connection_unavailable
+                - service_unavailable
+                - internal_error
+            message:
+              type: string
+            request_id:
+              type: string

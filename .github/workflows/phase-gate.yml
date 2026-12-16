@@ -1,0 +1,41 @@
+name: Phase Gate Validation
+
+on:
+  workflow_dispatch:
+
+jobs:
+  phase1-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Frontend lint, typecheck, test, and build
+        working-directory: web
+        run: |
+          npm run lint
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Backend vet, race tests, and binary build
+        run: |
+          go vet ./cmd/... ./internal/... ./migrations/... ./web
+          go test -race -count=1 -v ./cmd/... ./internal/... ./migrations/... ./web
+          go build -o bin/db-manager ./cmd/server
+
+      - name: Build Docker image
+        run: docker build -t db-manager:ci-gate .

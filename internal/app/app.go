@@ -1,0 +1,151 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+
+	"github.com/db-manager/db-manager/internal/config"
+	"github.com/db-manager/db-manager/internal/httpapi"
+	"github.com/db-manager/db-manager/internal/storage"
+)
+
+// App encapsulates the configured server, internal SQLite store, and lifecycle state.
+type App struct {
+	cfg    config.Config
+	logger *slog.Logger
+	store  *storage.Store
+	repo   *storage.Repository
+	server *http.Server
+
+	mu        sync.RWMutex
+	listener  net.Listener
+	closeOnce sync.Once
+}
+
+// New initializes storage, migrations, and HTTP router wiring without binding a network socket yet.
+func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS fs.FS) (*App, error) {
+	if logger == nil {
+		return nil, errors.New("logger is required")
+	}
+	store, err := storage.Open(ctx, cfg.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("initialize internal storage: %w", err)
+	}
+	repo := storage.NewRepository(store)
+
+	router, err := httpapi.NewRouter(httpapi.RouterOptions{
+		Logger:         logger,
+		ReadyChecker:   store,
+		StaticFS:       staticFS,
+		Version:        cfg.Version,
+		MaxBodyBytes:   cfg.MaxBodyBytes,
+		TrustedProxies: cfg.TrustedProxies,
+		AllowedOrigin:  cfg.AllowedOrigin,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize http router: %w", err)
+	}
+
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           router,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
+	}
+
+	return &App{
+		cfg:    cfg,
+		logger: logger,
+		store:  store,
+		repo:   repo,
+		server: srv,
+	}, nil
+}
+
+// Listen binds the configured TCP listener synchronously so callers can inspect the port before Serve.
+func (a *App) Listen() (net.Listener, error) {
+	ln, err := net.Listen("tcp", a.cfg.ListenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %q: %w", a.cfg.ListenAddr, err)
+	}
+	a.mu.Lock()
+	a.listener = ln
+	a.mu.Unlock()
+	return ln, nil
+}
+
+// Serve accepts HTTP requests on ln until Shutdown or fatal error.
+func (a *App) Serve(ln net.Listener) error {
+	a.logger.Info("db-manager server listening",
+		"addr", ln.Addr().String(),
+		"data_dir", a.store.DataDir(),
+		"version", a.cfg.Version,
+	)
+	if err := a.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("http server error: %w", err)
+	}
+	return nil
+}
+
+// Start binds the TCP listener and serves HTTP requests until Shutdown or fatal error.
+func (a *App) Start() error {
+	ln, err := a.Listen()
+	if err != nil {
+		return err
+	}
+	return a.Serve(ln)
+}
+
+// ListenAddress returns the bound listener address once Listen or Start has succeeded.
+func (a *App) ListenAddress() string {
+	a.mu.RLock()
+	ln := a.listener
+	a.mu.RUnlock()
+	if ln == nil {
+		return a.cfg.ListenAddr
+	}
+	return ln.Addr().String()
+}
+
+// Handler returns the underlying HTTP handler.
+func (a *App) Handler() http.Handler {
+	return a.server.Handler
+}
+
+// Store returns the initialized internal SQLite store.
+func (a *App) Store() *storage.Store {
+	return a.store
+}
+
+// Repository returns the internal persistence repository.
+func (a *App) Repository() *storage.Repository {
+	return a.repo
+}
+
+// Shutdown gracefully stops HTTP serving and closes internal storage.
+func (a *App) Shutdown(ctx context.Context) error {
+	var shutdownErr error
+	a.closeOnce.Do(func() {
+		a.logger.Info("shutting down db-manager server")
+		if a.server != nil {
+			if err := a.server.Shutdown(ctx); err != nil {
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown http server: %w", err))
+			}
+		}
+		if a.store != nil {
+			if err := a.store.Close(); err != nil {
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("close internal storage: %w", err))
+			}
+		}
+	})
+	return shutdownErr
+}
