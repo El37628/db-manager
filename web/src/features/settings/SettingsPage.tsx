@@ -8,8 +8,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/ui/state-panel";
+import { AdminAccessPanel } from "@/features/settings/AdminAccessPanel";
 import { ApiClientError } from "@/lib/api/client";
-import { useDocumentTitle, useHealthQuery, useReadinessQuery } from "@/lib/api/queries";
+import { useAuthMeQuery, useDocumentTitle, useHealthQuery, useReadinessQuery } from "@/lib/api/queries";
 import type { ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { type DensityMode, useWorkspaceStore } from "@/stores/workspace-store";
@@ -35,6 +36,7 @@ export function SettingsPage() {
   const resetLayout = useWorkspaceStore((s) => s.resetLayout);
   const announce = useWorkspaceStore((s) => s.announce);
 
+  const meQuery = useAuthMeQuery(true);
   const healthQuery = useHealthQuery();
   const readinessQuery = useReadinessQuery();
 
@@ -199,6 +201,8 @@ export function SettingsPage() {
           </CardContent>
         </Card>
       </div>
+
+      {meQuery.data?.user.role === "admin" ? <AdminAccessPanel /> : null}
     </div>
   );
 }

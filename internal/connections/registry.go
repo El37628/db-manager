@@ -13,12 +13,13 @@ import (
 	"github.com/db-manager/db-manager/internal/storage"
 )
 
-// PoolMode distinguishes read-only browsing pools from future write pools.
+// PoolMode distinguishes read-only browsing pools from dedicated write pools.
 type PoolMode string
 
 const (
 	PoolModeRead      PoolMode = "read"
 	PoolModeQueryRead PoolMode = "query_read"
+	PoolModeWrite     PoolMode = "write"
 )
 
 var ErrPoolCapacityReached = errors.New("global connection pool capacity reached")
@@ -111,7 +112,15 @@ func NewPoolRegistry(opts PoolRegistryOptions) *PoolRegistry {
 
 // GetOrOpen returns an authorized bounded *sql.DB pool for the requested connection profile.
 func (r *PoolRegistry) GetOrOpen(ctx context.Context, actor storage.User, connectionID string, mode PoolMode) (*sql.DB, DialTarget, error) {
-	target, err := r.svc.ResolveDialTarget(ctx, actor, connectionID)
+	var (
+		target DialTarget
+		err    error
+	)
+	if mode == PoolModeWrite {
+		target, err = r.svc.ResolveWriteDialTarget(ctx, actor, connectionID)
+	} else {
+		target, err = r.svc.ResolveDialTarget(ctx, actor, connectionID)
+	}
 	if err != nil {
 		return nil, DialTarget{}, err
 	}
@@ -150,6 +159,9 @@ func (r *PoolRegistry) GetOrOpen(ctx context.Context, actor storage.User, connec
 	if mode == PoolModeQueryRead {
 		readTimeout = 130 * time.Second
 		writeTimeout = 30 * time.Second
+	} else if mode == PoolModeWrite {
+		readTimeout = 30 * time.Second
+		writeTimeout = 30 * time.Second
 	}
 
 	db, err := mysql.OpenDB(mysql.OpenConfig{
@@ -185,9 +197,17 @@ func (r *PoolRegistry) GetOrOpen(ctx context.Context, actor storage.User, connec
 	return db, target, nil
 }
 
-// Diagnose pings the target connection and inspects dialect capabilities.
+// Diagnose pings the target connection using the read-only pool and inspects dialect capabilities.
 func (r *PoolRegistry) Diagnose(ctx context.Context, actor storage.User, connectionID string) (DiagnosticResult, error) {
-	db, _, err := r.GetOrOpen(ctx, actor, connectionID, PoolModeRead)
+	return r.DiagnoseMode(ctx, actor, connectionID, PoolModeRead)
+}
+
+// DiagnoseMode pings the target connection in read or write mode and inspects dialect capabilities.
+func (r *PoolRegistry) DiagnoseMode(ctx context.Context, actor storage.User, connectionID string, mode PoolMode) (DiagnosticResult, error) {
+	if mode != PoolModeWrite {
+		mode = PoolModeRead
+	}
+	db, _, err := r.GetOrOpen(ctx, actor, connectionID, mode)
 	if err != nil {
 		return DiagnosticResult{}, err
 	}

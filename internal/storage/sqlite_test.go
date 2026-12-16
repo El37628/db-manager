@@ -78,7 +78,8 @@ func TestSQLiteMigrationsAndPersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations failed: %v", err)
 	}
-	if len(migs) != 1 || migs[0].Version != 1 || migs[0].Name != "0001_initial_schema.sql" {
+	if len(migs) != 2 || migs[0].Version != 1 || migs[0].Name != "0001_initial_schema.sql" ||
+		migs[1].Version != 2 || migs[1].Name != "0002_phase5_write_credentials.sql" {
 		t.Fatalf("unexpected applied migrations: %+v", migs)
 	}
 
@@ -123,8 +124,10 @@ func TestSQLiteMigrationsAndPersistenceAcrossRestart(t *testing.T) {
 		DefaultDatabase: "dbmanager_sandbox",
 		TLSMode:         "verify_full",
 		Username:        "dbm_viewer",
+		WriteUsername:   "dbm_operator",
+		WriteKeyVersion: 1,
 		KeyVersion:      1,
-		ReadOnly:        true,
+		ReadOnly:        false,
 		IsProduction:    false,
 		CreatedBy:       user.ID,
 		CreatedAt:       now,
@@ -135,12 +138,12 @@ func TestSQLiteMigrationsAndPersistenceAcrossRestart(t *testing.T) {
 	}
 
 	job := Job{
-		ID:          "job-1",
-		OwnerUserID: user.ID,
+		ID:           "job-1",
+		OwnerUserID:  user.ID,
 		ConnectionID: profile.ID,
-		Kind:        "export_csv",
-		Status:      JobQueued,
-		CreatedAt:   now,
+		Kind:         "export_csv",
+		Status:       JobQueued,
+		CreatedAt:    now,
 	}
 	if err := repo.CreateJob(ctx, job); err != nil {
 		t.Fatalf("CreateJob failed: %v", err)
@@ -189,7 +192,7 @@ func TestSQLiteMigrationsAndPersistenceAcrossRestart(t *testing.T) {
 		t.Fatalf("GetSessionByTokenHash after reopen: %+v, err=%v", gotSess, err)
 	}
 	gotConn, err := reRepo.GetConnectionProfile(ctx, profile.ID)
-	if err != nil || gotConn.Name != "local-sandbox" || !gotConn.ReadOnly {
+	if err != nil || gotConn.Name != "local-sandbox" || gotConn.ReadOnly || gotConn.WriteUsername != "dbm_operator" {
 		t.Fatalf("GetConnectionProfile after reopen: %+v, err=%v", gotConn, err)
 	}
 	gotJob, err := reRepo.GetJob(ctx, job.ID)

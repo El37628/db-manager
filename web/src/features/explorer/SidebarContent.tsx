@@ -7,6 +7,7 @@ import {
   Eye,
   LayoutGrid,
   ListChecks,
+  Plus,
   RefreshCw,
   Search,
   Server,
@@ -14,11 +15,12 @@ import {
   Table2,
   TerminalSquare,
 } from "lucide-react";
-import { Link, NavLink, useParams } from "react-router-dom";
+import { Link, NavLink, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { SchemaOperationDialog } from "@/features/explorer/SchemaOperationDialog";
 import { fetchSchemas, fetchTables } from "@/lib/api/client";
 import {
   useAuthMeQuery,
@@ -50,14 +52,18 @@ function SchemaBranch({
   schemaName,
   filterQuery,
   expanded,
+  canWrite,
   onToggle,
+  onCreateTable,
   onNavigate,
 }: {
   connectionId: string;
   schemaName: string;
   filterQuery: string;
   expanded: boolean;
+  canWrite: boolean;
   onToggle: () => void;
+  onCreateTable: (schemaName: string) => void;
   onNavigate?: () => void;
 }) {
   const params = useParams();
@@ -99,55 +105,71 @@ function SchemaBranch({
             <p className="px-2 py-1 text-xs text-ink-muted">Loading tables…</p>
           ) : tablesQuery.isError ? (
             <p className="px-2 py-1 text-xs text-danger-fg">Failed to load tables.</p>
-          ) : filteredTables.length === 0 ? (
-            <p className="px-2 py-1 text-xs text-ink-muted">
-              {filterQuery ? "No matching tables." : "No accessible tables."}
-            </p>
           ) : (
-            <ul className="space-y-0.5">
-              {filteredTables.map((tbl) => {
-                const isView = tbl.type.toUpperCase().includes("VIEW");
-                const isSelected =
-                  params.connectionId === connectionId &&
-                  params.schema === schemaName &&
-                  params.table === tbl.name;
-                return (
-                  <li key={tbl.name}>
-                    <Link
-                      to={`/connections/${encodeURIComponent(connectionId)}/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tbl.name)}`}
-                      onClick={() => {
-                        openTableTab({ connectionId, schema: schemaName, table: tbl.name });
-                        onNavigate?.();
-                      }}
-                      className={cn(
-                        "flex min-h-8 items-center justify-between gap-2 rounded-md px-2 py-1 text-xs transition-[background-color,color] duration-150 ease-out",
-                        isSelected
-                          ? "bg-accent-tint text-accent-fg font-medium"
-                          : "text-ink-secondary hover:bg-hover hover:text-ink",
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {isView ? (
-                          <Eye className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                        ) : (
-                          <Table2 className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                        )}
-                        <span className="truncate">
-                          <bdi>{tbl.name}</bdi>
-                        </span>
-                      </span>
-                      {isView ? (
-                        <span className="shrink-0 text-[0.6875rem] text-ink-muted">view</span>
-                      ) : tbl.estimated_rows !== null ? (
-                        <span className="shrink-0 font-mono text-[0.6875rem] text-ink-muted tabular-nums">
-                          ~{formatNumber(tbl.estimated_rows)}
-                        </span>
-                      ) : null}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+            <>
+              {filteredTables.length === 0 ? (
+                <p className="px-2 py-1 text-xs text-ink-muted">
+                  {filterQuery ? "No matching tables." : "No accessible tables."}
+                </p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {filteredTables.map((tbl) => {
+                    const isView = tbl.type.toUpperCase().includes("VIEW");
+                    const isSelected =
+                      params.connectionId === connectionId &&
+                      params.schema === schemaName &&
+                      params.table === tbl.name;
+                    return (
+                      <li key={tbl.name}>
+                        <Link
+                          to={`/connections/${encodeURIComponent(connectionId)}/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tbl.name)}`}
+                          onClick={() => {
+                            openTableTab({ connectionId, schema: schemaName, table: tbl.name });
+                            onNavigate?.();
+                          }}
+                          className={cn(
+                            "flex min-h-8 items-center justify-between gap-2 rounded-md px-2 py-1 text-xs transition-[background-color,color] duration-150 ease-out",
+                            isSelected
+                              ? "bg-accent-tint text-accent-fg font-medium"
+                              : "text-ink-secondary hover:bg-hover hover:text-ink",
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {isView ? (
+                              <Eye className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            ) : (
+                              <Table2 className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            )}
+                            <span className="truncate">
+                              <bdi>{tbl.name}</bdi>
+                            </span>
+                          </span>
+                          {isView ? (
+                            <span className="shrink-0 text-[0.6875rem] text-ink-muted">view</span>
+                          ) : tbl.estimated_rows !== null ? (
+                            <span className="shrink-0 font-mono text-[0.6875rem] text-ink-muted tabular-nums">
+                              ~{formatNumber(tbl.estimated_rows)}
+                            </span>
+                          ) : null}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {canWrite ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onCreateTable(schemaName)}
+                  className="w-full justify-start gap-1.5 px-2 text-xs font-medium text-ink-secondary hover:text-ink"
+                >
+                  <Plus className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  <span>New table</span>
+                </Button>
+              ) : null}
+            </>
           )}
         </div>
       ) : null}
@@ -162,15 +184,18 @@ export function SidebarContent({
   onNavigate?: () => void;
   idPrefix?: string;
 }) {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filterText, setFilterText] = React.useState("");
   const [refreshing, setRefreshing] = React.useState(false);
+  const [createTableSchema, setCreateTableSchema] = React.useState<string | null>(null);
 
   const density = useWorkspaceStore((s) => s.density);
   const activeConnectionId = useWorkspaceStore((s) => s.activeConnectionId);
   const expandedSchemasMap = useWorkspaceStore((s) => s.expandedSchemas);
   const setActiveConnectionId = useWorkspaceStore((s) => s.setActiveConnectionId);
   const toggleSchemaExpanded = useWorkspaceStore((s) => s.toggleSchemaExpanded);
+  const openTableTab = useWorkspaceStore((s) => s.openTableTab);
   const announce = useWorkspaceStore((s) => s.announce);
 
   const { connectionId: routeConnectionId } = useParams();
@@ -216,6 +241,13 @@ export function SidebarContent({
   const schemasQuery = useSchemasQuery(isAuthenticated ? activeConnectionId : null);
   const schemas = React.useMemo(() => schemasQuery.data?.schemas ?? [], [schemasQuery.data]);
   const expandedForConn = activeConnectionId ? (expandedSchemasMap[activeConnectionId] ?? []) : [];
+  const activeConnection = React.useMemo(
+    () => connections.find((c) => c.id === activeConnectionId) ?? null,
+    [connections, activeConnectionId],
+  );
+  const canWriteActive = Boolean(
+    activeConnection && !activeConnection.read_only && activeConnection.can_write,
+  );
 
   const filterId = `${idPrefix}-explorer-filter`;
   const connSelectId = `${idPrefix}-explorer-connection`;
@@ -436,7 +468,9 @@ export function SidebarContent({
                     schemaName={s.name}
                     filterQuery={normalizedQuery}
                     expanded={expandedForConn.includes(s.name)}
+                    canWrite={canWriteActive}
                     onToggle={() => toggleSchemaExpanded(activeConnectionId!, s.name)}
+                    onCreateTable={(schemaName) => setCreateTableSchema(schemaName)}
                     onNavigate={onNavigate}
                   />
                 ))}
@@ -445,6 +479,40 @@ export function SidebarContent({
           </div>
         )}
       </section>
+
+      {createTableSchema && activeConnectionId ? (
+        <SchemaOperationDialog
+          open={createTableSchema !== null}
+          operation="create_table"
+          connectionId={activeConnectionId}
+          schema={createTableSchema}
+          table=""
+          existingColumns={[]}
+          onClose={() => setCreateTableSchema(null)}
+          onApplied={(_op, targetTable) => {
+            const schemaName = createTableSchema;
+            const connId = activeConnectionId;
+            setCreateTableSchema(null);
+            if (!connId || !schemaName) {
+              return;
+            }
+            void queryClient.invalidateQueries({
+              queryKey: ["explorer", connId, "tables", schemaName],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["explorer", connId, "schemas"],
+            });
+            if (targetTable) {
+              announce(`Created table ${schemaName}.${targetTable}`);
+              openTableTab({ connectionId: connId, schema: schemaName, table: targetTable });
+              navigate(
+                `/connections/${encodeURIComponent(connId)}/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(targetTable)}?view=structure`,
+              );
+              onNavigate?.();
+            }
+          }}
+        />
+      ) : null}
     </div>
   );
 }

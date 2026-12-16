@@ -9,9 +9,14 @@ import {
   Eye,
   Hash,
   Info,
+  Pencil,
+  Plus,
   RefreshCw,
+  Shield,
+  ShieldAlert,
   SlidersHorizontal,
   Table2,
+  Trash2,
 } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +31,8 @@ import {
 import { ColumnVisibilityDialog } from "@/features/browse/ColumnVisibilityDialog";
 import { FilterBar } from "@/features/browse/FilterBar";
 import { browsePageCache } from "@/features/browse/page-cache";
+import { RowDeleteDialog } from "@/features/browse/RowDeleteDialog";
+import { RowEditorDialog } from "@/features/browse/RowEditorDialog";
 import {
   TableDataGrid,
   type SelectedCellInfo,
@@ -39,9 +46,10 @@ import {
   type BrowseCountResponse,
   type BrowsePageResponse,
   type FilterCondition,
+  type RowPayload,
   type SortSpec,
 } from "@/lib/api/client";
-import { useDocumentTitle, useTableMetadataQuery } from "@/lib/api/queries";
+import { useConnectionsQuery, useDocumentTitle, useTableMetadataQuery } from "@/lib/api/queries";
 import { formatBytes, formatNumber } from "@/lib/formatters/format";
 import { cn } from "@/lib/utils";
 import { buildTableTabId, useWorkspaceStore } from "@/stores/workspace-store";
@@ -109,12 +117,20 @@ function TableWorkspaceInner({
 
   const [selectedCell, setSelectedCell] = React.useState<SelectedCellInfo | null>(null);
   const [inspectTarget, setInspectTarget] = React.useState<InspectedCellTarget | null>(null);
+  const [rowEditMode, setRowEditMode] = React.useState<"insert" | "edit" | null>(null);
+  const [editTargetRow, setEditTargetRow] = React.useState<RowPayload | null>(null);
+  const [deleteTargetRow, setDeleteTargetRow] = React.useState<RowPayload | null>(null);
 
   const [countResult, setCountResult] = React.useState<BrowseCountResponse | null>(null);
   const [counting, setCounting] = React.useState(false);
   const [countError, setCountError] = React.useState<string>("");
   const [refreshingMeta, setRefreshingMeta] = React.useState(false);
 
+  const connectionsQuery = useConnectionsQuery(true);
+  const activeConn = React.useMemo(
+    () => connectionsQuery.data?.find((c) => c.id === connectionId) ?? null,
+    [connectionsQuery.data, connectionId],
+  );
   const metaQuery = useTableMetadataQuery(connectionId, schema, table);
 
   React.useEffect(() => {
@@ -283,6 +299,24 @@ function TableWorkspaceInner({
   };
 
   const isView = Boolean(metaQuery.data?.metadata.table.type.toUpperCase().includes("VIEW"));
+  const canWrite = Boolean(activeConn?.can_write && !activeConn.read_only);
+  const hasReliableKey = Boolean(
+    pageData?.pagination.keyset_supported && (pageData.pagination.key_columns?.length ?? 0) > 0,
+  );
+  const canEditSelectedRow = Boolean(
+    canWrite && !isView && hasReliableKey && selectedCell?.row.row_key,
+  );
+
+  const triggerReloadAfterMutation = (clearCursor = false) => {
+    browsePageCache.evictTab(tabId);
+    setSelectedCell(null);
+    setCountResult(null);
+    if (clearCursor) {
+      setCursor("");
+      setDirection("next");
+    }
+    setReloadNonce((n) => n + 1);
+  };
   const rowHeight = density === "compact" ? 32 : 38;
   const visibleColumnCount = pageData
     ? pageData.columns.filter((c) => !hiddenColumns[c.name]).length
@@ -311,6 +345,25 @@ function TableWorkspaceInner({
               )}
               <span>{isView ? "View" : "Base table"}</span>
             </Badge>
+            {activeConn ? (
+              <Badge tone={canWrite ? "warning" : "success"}>
+                {canWrite ? (
+                  <ShieldAlert className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <Shield className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>{canWrite ? "Write-enabled" : "Read-only"}</span>
+              </Badge>
+            ) : null}
+            {activeConn?.is_production ? (
+              <Badge tone="danger">
+                <AlertTriangle className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>Production</span>
+              </Badge>
+            ) : null}
+            {!isView && pageData && !pageData.pagination.keyset_supported ? (
+              <Badge tone="neutral">Keyless table — read-only</Badge>
+            ) : null}
           </div>
         </div>
 
@@ -410,6 +463,21 @@ function TableWorkspaceInner({
                 >
                   <SlidersHorizontal className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                   Columns ({visibleColumnCount}/{pageData.columns.length})
+                </Button>
+              ) : null}
+
+              {canWrite && !isView ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!metaQuery.data}
+                  onClick={() => {
+                    setEditTargetRow(null);
+                    setRowEditMode("insert");
+                  }}
+                >
+                  <Plus className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  Insert row
                 </Button>
               ) : null}
             </div>
@@ -519,6 +587,29 @@ function TableWorkspaceInner({
                       <Copy className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                       Copy row JSON
                     </Button>
+                    {canEditSelectedRow ? (
+                      <>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setEditTargetRow(selectedCell.row);
+                            setRowEditMode("edit");
+                          }}
+                        >
+                          <Pencil className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                          Edit row
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setDeleteTargetRow(selectedCell.row)}
+                        >
+                          <Trash2 className="size-3.5 shrink-0 text-danger-fg" strokeWidth={1.5} aria-hidden="true" />
+                          Delete row
+                        </Button>
+                      </>
+                    ) : null}
                   </div>
                 </div>
               ) : null}
@@ -620,6 +711,37 @@ function TableWorkspaceInner({
             schema={schema}
             table={table}
             target={inspectTarget}
+          />
+
+          <RowEditorDialog
+            open={rowEditMode !== null}
+            mode={rowEditMode ?? "insert"}
+            connectionId={connectionId}
+            schema={schema}
+            table={table}
+            columns={pageData?.columns ?? []}
+            metaColumns={metaQuery.data?.metadata.columns ?? []}
+            row={editTargetRow}
+            onClose={() => {
+              setRowEditMode(null);
+              setEditTargetRow(null);
+            }}
+            onCompleted={() =>
+              triggerReloadAfterMutation(rowEditMode === "insert")
+            }
+            onReloadRequested={() => triggerReloadAfterMutation(false)}
+          />
+
+          <RowDeleteDialog
+            open={Boolean(deleteTargetRow)}
+            connectionId={connectionId}
+            schema={schema}
+            table={table}
+            columns={pageData?.columns ?? []}
+            row={deleteTargetRow}
+            onClose={() => setDeleteTargetRow(null)}
+            onDeleted={() => triggerReloadAfterMutation(false)}
+            onReloadRequested={() => triggerReloadAfterMutation(false)}
           />
         </div>
       )}

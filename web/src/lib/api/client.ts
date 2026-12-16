@@ -38,7 +38,10 @@ export interface ConnectionProfileView {
   ssl_ca_path: string;
   username: string;
   has_saved_password: boolean;
+  write_username?: string;
+  has_write_password?: boolean;
   read_only: boolean;
+  can_write?: boolean;
   is_production: boolean;
   created_at: string;
   updated_at: string;
@@ -247,13 +250,21 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string;
+  readonly conflictColumns?: string[];
 
-  constructor(status: number, code: string, message: string, requestId = "") {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    requestId = "",
+    conflictColumns?: string[],
+  ) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.conflictColumns = conflictColumns;
   }
 }
 
@@ -321,13 +332,17 @@ async function requestJSON<T>(
 
   if (!response.ok) {
     if (isJSON) {
-      const payload = (await response.json()) as { error?: Partial<ApiErrorDetail> };
+      const payload = (await response.json()) as {
+        error?: Partial<ApiErrorDetail>;
+        conflict_columns?: string[];
+      };
       const errDetail = payload.error;
       throw new ApiClientError(
         response.status,
         errDetail?.code ?? "http_error",
         errDetail?.message ?? `Request failed with status ${response.status}`,
         errDetail?.request_id ?? response.headers.get("X-Request-ID") ?? "",
+        Array.isArray(payload.conflict_columns) ? payload.conflict_columns : undefined,
       );
     }
     throw new ApiClientError(
@@ -409,6 +424,9 @@ export interface SaveConnectionPayload {
   username: string;
   password?: string;
   clear_password?: boolean;
+  write_username?: string;
+  write_password?: string;
+  clear_write_password?: boolean;
   read_only: boolean;
   is_production: boolean;
 }
@@ -443,9 +461,13 @@ export async function deleteConnection(id: string): Promise<void> {
   });
 }
 
-export async function checkConnection(id: string): Promise<ConnectionDiagnostic> {
+export async function checkConnection(
+  id: string,
+  mode: "read" | "write" = "read",
+): Promise<ConnectionDiagnostic> {
+  const suffix = mode === "write" ? "?mode=write" : "";
   const data = await requestJSON<{ diagnostic: ConnectionDiagnostic }>(
-    `/api/v1/connections/${encodeURIComponent(id)}/check`,
+    `/api/v1/connections/${encodeURIComponent(id)}/check${suffix}`,
     { method: "POST" },
   );
   return data.diagnostic;
@@ -728,5 +750,376 @@ export function explainSqlQuery(
       body: payload,
       signal,
     },
+  );
+}
+
+// --- Phase 5: Admin users, connection grants, audit trail, row writes, DDL & pinned transactions ---
+
+export interface ConnectionGrantView {
+  id: string;
+  user_id: string;
+  connection_id: string;
+  access_level: "viewer" | "operator";
+  allow_write: boolean;
+  created_at: string;
+}
+
+export interface AuditEventView {
+  id: string;
+  request_id: string;
+  actor_user_id: string;
+  connection_id: string;
+  database_name: string;
+  operation_category: string;
+  status: string;
+  duration_ms: number;
+  created_at: string;
+}
+
+export async function listUsers(signal?: AbortSignal): Promise<UserView[]> {
+  const data = await requestJSON<{ users: UserView[] }>("/api/v1/users", { signal });
+  return data.users;
+}
+
+export async function createUserAccount(payload: {
+  username: string;
+  display_name: string;
+  role: "admin" | "operator" | "viewer";
+  password: string;
+}): Promise<UserView> {
+  const data = await requestJSON<{ user: UserView }>("/api/v1/users", {
+    method: "POST",
+    body: payload,
+  });
+  return data.user;
+}
+
+export async function updateUserAccount(
+  id: string,
+  payload: {
+    display_name: string;
+    role: "admin" | "operator" | "viewer";
+    is_active: boolean;
+  },
+): Promise<UserView> {
+  const data = await requestJSON<{ user: UserView }>(
+    `/api/v1/users/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+  return data.user;
+}
+
+export async function listConnectionGrants(
+  connectionId: string,
+  signal?: AbortSignal,
+): Promise<ConnectionGrantView[]> {
+  const data = await requestJSON<{ grants: ConnectionGrantView[] }>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/grants`,
+    { signal },
+  );
+  return data.grants;
+}
+
+export async function upsertConnectionGrant(
+  connectionId: string,
+  payload: { user_id: string; access_level: "viewer" | "operator"; allow_write: boolean },
+): Promise<ConnectionGrantView> {
+  const data = await requestJSON<{ grant: ConnectionGrantView }>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/grants`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+  return data.grant;
+}
+
+export async function deleteConnectionGrant(
+  connectionId: string,
+  userId: string,
+): Promise<void> {
+  await requestJSON<{ status: string }>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/grants/${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function listAuditEvents(
+  limit = 50,
+  signal?: AbortSignal,
+): Promise<AuditEventView[]> {
+  const data = await requestJSON<{ events: AuditEventView[] }>(
+    `/api/v1/audit?limit=${encodeURIComponent(String(limit))}`,
+    { signal },
+  );
+  return data.events;
+}
+
+export interface CellInputPayload {
+  mode: "value" | "null" | "default";
+  value: string;
+  encoding?: "text" | "base64";
+}
+
+export interface RowMutationPreviewResponse {
+  operation: "insert" | "update" | "delete";
+  target: string;
+  sql_preview: string;
+  warnings: string[];
+  requires_confirmation: boolean;
+  required_confirmation_text: string;
+  confirmation_token?: string;
+}
+
+export interface RowMutationResult {
+  operation: "insert" | "update" | "delete";
+  target: string;
+  affected_rows: number;
+  last_insert_id?: number;
+  sql_preview: string;
+  duration_ms: number;
+}
+
+export function previewRowMutation(
+  connectionId: string,
+  payload: {
+    schema: string;
+    table: string;
+    operation: "insert" | "update" | "delete";
+    values?: Record<string, CellInputPayload>;
+    identity?: Record<string, CellInputPayload>;
+    original_values?: Record<string, CellInputPayload>;
+  },
+): Promise<RowMutationPreviewResponse> {
+  return requestJSON<RowMutationPreviewResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/mutations/preview`,
+    { method: "POST", body: payload },
+  );
+}
+
+export function insertTableRow(
+  connectionId: string,
+  payload: { schema: string; table: string; values: Record<string, CellInputPayload> },
+): Promise<RowMutationResult> {
+  return requestJSON<RowMutationResult>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/rows/insert`,
+    { method: "POST", body: payload },
+  );
+}
+
+export function updateTableRow(
+  connectionId: string,
+  payload: {
+    schema: string;
+    table: string;
+    identity: Record<string, CellInputPayload>;
+    original_values: Record<string, CellInputPayload>;
+    values: Record<string, CellInputPayload>;
+  },
+): Promise<RowMutationResult> {
+  return requestJSON<RowMutationResult>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/rows/update`,
+    { method: "POST", body: payload },
+  );
+}
+
+export function deleteTableRow(
+  connectionId: string,
+  payload: {
+    schema: string;
+    table: string;
+    identity: Record<string, CellInputPayload>;
+    original_values: Record<string, CellInputPayload>;
+    confirmation_token: string;
+    confirmation_text: string;
+  },
+): Promise<RowMutationResult> {
+  return requestJSON<RowMutationResult>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/rows/delete`,
+    { method: "POST", body: payload },
+  );
+}
+
+export type SchemaOpType =
+  | "create_table"
+  | "drop_table"
+  | "add_column"
+  | "modify_column"
+  | "drop_column"
+  | "create_index"
+  | "drop_index";
+
+export interface ColumnSpecPayload {
+  name: string;
+  data_type: string;
+  length?: number;
+  precision?: number;
+  scale?: number;
+  unsigned?: boolean;
+  nullable: boolean;
+  default_mode?: "none" | "null" | "literal" | "current_timestamp";
+  default_value?: string;
+  auto_increment?: boolean;
+  primary_key?: boolean;
+  comment?: string;
+}
+
+export interface SchemaOpRequestPayload {
+  schema: string;
+  table: string;
+  operation: SchemaOpType;
+  engine?: string;
+  columns?: ColumnSpecPayload[];
+  column?: ColumnSpecPayload;
+  column_name?: string;
+  index_name?: string;
+  index_columns?: string[];
+  unique?: boolean;
+}
+
+export interface SchemaPreviewResponse {
+  operation: SchemaOpType;
+  target: string;
+  sql_preview: string;
+  structure_diff: {
+    before_summary: string;
+    after_summary: string;
+    changes: string[];
+  };
+  warnings: string[];
+  implicit_commit: boolean;
+  required_confirmation_text: string;
+  confirmation_token: string;
+}
+
+export interface SchemaApplyResponse {
+  operation: SchemaOpType;
+  target: string;
+  sql_preview: string;
+  implicit_commit: boolean;
+  cache_invalidated: boolean;
+  duration_ms: number;
+}
+
+export function previewSchemaOp(
+  connectionId: string,
+  payload: SchemaOpRequestPayload,
+): Promise<SchemaPreviewResponse> {
+  return requestJSON<SchemaPreviewResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/schema/preview`,
+    { method: "POST", body: payload },
+  );
+}
+
+export function applySchemaOp(
+  connectionId: string,
+  payload: SchemaOpRequestPayload & {
+    confirmation_token: string;
+    confirmation_text: string;
+  },
+): Promise<SchemaApplyResponse> {
+  return requestJSON<SchemaApplyResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/schema/apply`,
+    { method: "POST", body: payload },
+  );
+}
+
+export interface WriteSQLPreviewResponse {
+  statement_type: string;
+  is_ddl: boolean;
+  missing_where_warning: boolean;
+  target: string;
+  sql_preview: string;
+  warnings: string[];
+  requires_confirmation: boolean;
+  confirmation_token: string;
+}
+
+export interface WriteSQLExecuteResponse {
+  status: "completed" | "failed" | "unknown";
+  statement_type: string;
+  is_ddl: boolean;
+  affected_rows: number;
+  last_insert_id?: number;
+  duration_ms: number;
+  tx_id?: string;
+  tx_state: "none" | "open" | "committed" | "rolled_back" | "expired" | "unknown";
+  implicit_commit_possible: boolean;
+  error_code?: string;
+  error_message?: string;
+}
+
+export interface TxSessionSnapshot {
+  tx_id: string;
+  connection_id: string;
+  schema: string;
+  status: "open" | "committed" | "rolled_back" | "expired" | "unknown";
+  statement_count: number;
+  ddl_implicit_commit_warning: string;
+  created_at: string;
+  last_used_at: string;
+  idle_expires_at: string;
+  max_expires_at: string;
+}
+
+export function previewWriteSql(
+  connectionId: string,
+  payload: { sql: string; schema?: string; tx_id?: string },
+): Promise<WriteSQLPreviewResponse> {
+  return requestJSON<WriteSQLPreviewResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/sql/write/preview`,
+    { method: "POST", body: payload },
+  );
+}
+
+export function executeWriteSql(
+  connectionId: string,
+  payload: { sql: string; schema?: string; tx_id?: string; confirmation_token: string },
+): Promise<WriteSQLExecuteResponse> {
+  return requestJSON<WriteSQLExecuteResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/sql/write/execute`,
+    { method: "POST", body: payload },
+  );
+}
+
+export function beginSqlTransaction(
+  connectionId: string,
+  payload: { schema?: string } = {},
+): Promise<TxSessionSnapshot> {
+  return requestJSON<TxSessionSnapshot>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/transactions`,
+    { method: "POST", body: payload },
+  );
+}
+
+export function getSqlTransaction(
+  connectionId: string,
+  txId: string,
+): Promise<TxSessionSnapshot> {
+  return requestJSON<TxSessionSnapshot>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/transactions/${encodeURIComponent(txId)}`,
+  );
+}
+
+export function commitSqlTransaction(
+  connectionId: string,
+  txId: string,
+): Promise<TxSessionSnapshot> {
+  return requestJSON<TxSessionSnapshot>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/transactions/${encodeURIComponent(txId)}/commit`,
+    { method: "POST" },
+  );
+}
+
+export function rollbackSqlTransaction(
+  connectionId: string,
+  txId: string,
+): Promise<TxSessionSnapshot> {
+  return requestJSON<TxSessionSnapshot>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/transactions/${encodeURIComponent(txId)}/rollback`,
+    { method: "POST" },
   );
 }

@@ -1,24 +1,41 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Eye, KeyRound, RefreshCw, Table2 } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { ArrowLeft, Eye, KeyRound, Pencil, Plus, RefreshCw, Table2, Trash2 } from "lucide-react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/ui/state-panel";
-import { ApiClientError, fetchTableMetadata } from "@/lib/api/client";
-import { useTableMetadataQuery } from "@/lib/api/queries";
+import { SchemaOperationDialog } from "@/features/explorer/SchemaOperationDialog";
+import {
+  ApiClientError,
+  fetchTableMetadata,
+  type ColumnInfo,
+  type SchemaOpType,
+} from "@/lib/api/client";
+import { useConnectionsQuery, useTableMetadataQuery } from "@/lib/api/queries";
 import { formatBytes, formatNumber } from "@/lib/formatters/format";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 export function TableStructurePage({ embedded = false }: { embedded?: boolean } = {}) {
   const { connectionId, schema, table } = useParams();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const density = useWorkspaceStore((s) => s.density);
   const setActiveConnectionId = useWorkspaceStore((s) => s.setActiveConnectionId);
   const announce = useWorkspaceStore((s) => s.announce);
 
   const [refreshing, setRefreshing] = React.useState(false);
+  const [ddlOp, setDdlOp] = React.useState<SchemaOpType | null>(null);
+  const [ddlColumn, setDdlColumn] = React.useState<ColumnInfo | null>(null);
+  const [ddlIndexName, setDdlIndexName] = React.useState<string>("");
+
+  const connectionsQuery = useConnectionsQuery(true);
+  const activeConn = React.useMemo(
+    () => connectionsQuery.data?.find((c) => c.id === connectionId) ?? null,
+    [connectionsQuery.data, connectionId],
+  );
+  const canWrite = Boolean(activeConn?.can_write && !activeConn.read_only);
 
   React.useEffect(() => {
     if (!embedded && connectionId) {
@@ -79,6 +96,32 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
 
   const meta = metaQuery.data.metadata;
   const isView = meta.table.type.toUpperCase().includes("VIEW");
+
+  const handleDDLApplied = async (appliedOp: SchemaOpType, targetTable: string) => {
+    if (!connectionId || !schema) {
+      return;
+    }
+    if (appliedOp === "drop_table") {
+      await queryClient.cancelQueries({
+        queryKey: ["explorer", connectionId, "table-meta", schema],
+      });
+      queryClient.removeQueries({
+        queryKey: ["explorer", connectionId, "table-meta", schema],
+      });
+      navigate("/connections");
+      void queryClient.invalidateQueries({ queryKey: ["explorer", connectionId, "tables", schema] });
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ["explorer", connectionId, "tables", schema] });
+    if (appliedOp === "create_table" && targetTable) {
+      navigate(
+        `/connections/${encodeURIComponent(connectionId)}/schemas/${encodeURIComponent(schema)}/tables/${encodeURIComponent(targetTable)}?view=structure`,
+      );
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ["explorer", connectionId, "table-meta", schema] });
+    await handleRefresh();
+  };
 
   return (
     <div className={density === "compact" ? "space-y-4" : "space-y-6"}>
@@ -178,10 +221,51 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
 
       <Card>
         <CardHeader>
-          <CardTitle>Columns</CardTitle>
-          <CardDescription>
-            {formatNumber(meta.columns.length)} defined columns ordered by ordinal position.
-          </CardDescription>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-1">
+              <CardTitle>Columns</CardTitle>
+              <CardDescription>
+                {formatNumber(meta.columns.length)} defined columns ordered by ordinal position.
+              </CardDescription>
+            </div>
+            {canWrite && !isView ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setDdlColumn(null);
+                    setDdlOp("create_table");
+                  }}
+                >
+                  <Plus className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  Create table
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setDdlColumn(null);
+                    setDdlOp("add_column");
+                  }}
+                >
+                  <Plus className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  Add column
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setDdlColumn(null);
+                    setDdlOp("drop_table");
+                  }}
+                >
+                  <Trash2 className="size-3.5 shrink-0 text-danger-fg" strokeWidth={1.5} aria-hidden="true" />
+                  Drop table
+                </Button>
+              </div>
+            ) : null}
+          </div>
         </CardHeader>
         <CardContent>
           <div
@@ -199,6 +283,9 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
                   <th scope="col" className="px-3 py-2 text-start font-medium">Nullability</th>
                   <th scope="col" className="px-3 py-2 text-start font-medium">Default</th>
                   <th scope="col" className="px-3 py-2 text-start font-medium">Key & extra</th>
+                  {canWrite && !isView ? (
+                    <th scope="col" className="px-3 py-2 text-end font-medium">Actions</th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -228,6 +315,36 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
                     <td className="px-3 py-2 font-mono text-ink-secondary">
                       {[col.key, col.extra].filter(Boolean).join(" ") || "—"}
                     </td>
+                    {canWrite && !isView ? (
+                      <td className="px-3 py-2 text-end">
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Modify column ${col.name}`}
+                            onClick={() => {
+                              setDdlColumn(col);
+                              setDdlOp("modify_column");
+                            }}
+                          >
+                            <Pencil className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            Modify
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Drop column ${col.name}`}
+                            onClick={() => {
+                              setDdlColumn(col);
+                              setDdlOp("drop_column");
+                            }}
+                          >
+                            <Trash2 className="size-3.5 shrink-0 text-danger-fg" strokeWidth={1.5} aria-hidden="true" />
+                            Drop
+                          </Button>
+                        </div>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>
@@ -239,10 +356,27 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Indexes & keys</CardTitle>
-            <CardDescription>
-              Primary and secondary index definitions used by query planning.
-            </CardDescription>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <CardTitle>Indexes & keys</CardTitle>
+                <CardDescription>
+                  Primary and secondary index definitions used by query planning.
+                </CardDescription>
+              </div>
+              {canWrite && !isView ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setDdlIndexName("");
+                    setDdlOp("create_index");
+                  }}
+                >
+                  <Plus className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  Create index
+                </Button>
+              ) : null}
+            </div>
           </CardHeader>
           <CardContent>
             {meta.indexes.length === 0 ? (
@@ -260,6 +394,9 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
                       <th scope="col" className="px-3 py-2 text-start font-medium">Name</th>
                       <th scope="col" className="px-3 py-2 text-start font-medium">Scope</th>
                       <th scope="col" className="px-3 py-2 text-start font-medium">Columns</th>
+                      {canWrite && !isView ? (
+                        <th scope="col" className="px-3 py-2 text-end font-medium">Action</th>
+                      ) : null}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
@@ -283,6 +420,22 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
                         <td className="px-3 py-2 font-mono text-ink-secondary">
                           <bdi>{idx.columns.join(", ")}</bdi>
                         </td>
+                        {canWrite && !isView ? (
+                          <td className="px-3 py-2 text-end">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Drop index ${idx.name}`}
+                              onClick={() => {
+                                setDdlIndexName(idx.name);
+                                setDdlOp("drop_index");
+                              }}
+                            >
+                              <Trash2 className="size-3.5 shrink-0 text-danger-fg" strokeWidth={1.5} aria-hidden="true" />
+                              Drop
+                            </Button>
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                   </tbody>
@@ -341,6 +494,25 @@ export function TableStructurePage({ embedded = false }: { embedded?: boolean } 
           </CardContent>
         </Card>
       </div>
+
+      {connectionId && schema && table && ddlOp ? (
+        <SchemaOperationDialog
+          open={ddlOp !== null}
+          operation={ddlOp}
+          connectionId={connectionId}
+          schema={schema}
+          table={table}
+          existingColumns={meta.columns}
+          initialColumn={ddlColumn}
+          initialIndexName={ddlIndexName}
+          onClose={() => {
+            setDdlOp(null);
+            setDdlColumn(null);
+            setDdlIndexName("");
+          }}
+          onApplied={(op, tgt) => void handleDDLApplied(op, tgt)}
+        />
+      ) : null}
     </div>
   );
 }

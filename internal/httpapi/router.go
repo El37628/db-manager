@@ -12,6 +12,7 @@ import (
 	"github.com/db-manager/db-manager/internal/auth"
 	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
+	"github.com/db-manager/db-manager/internal/mutate"
 	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
@@ -38,6 +39,7 @@ type RouterOptions struct {
 	SchemaService      *schema.Service
 	BrowseService      *browse.Service
 	QueryService       *query.Service
+	MutateService      *mutate.Service
 	AuditRecorder      *audit.Recorder
 	CookiePolicy       CookiePolicy
 	RateLimiter        *auth.IPRateLimiter
@@ -66,7 +68,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 
 	version := opts.Version
 	if version == "" {
-		version = "0.4.0-dev"
+		version = "0.5.0-dev"
 	}
 
 	deps := &phase2Deps{
@@ -76,6 +78,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		schemaSvc: opts.SchemaService,
 		browseSvc: opts.BrowseService,
 		querySvc:  opts.QueryService,
+		mutateSvc: opts.MutateService,
 		auditRec:  opts.AuditRecorder,
 		cookies:   opts.CookiePolicy,
 	}
@@ -86,7 +89,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		v1.GET("/health", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
-				"phase":   4,
+				"phase":   5,
 				"version": version,
 			})
 		})
@@ -161,6 +164,21 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 					authed.GET("/queries/:id/stream", deps.handleStreamQuery)
 					authed.GET("/queries/:id", deps.handleGetQueryStatus)
 					authed.POST("/queries/:id/cancel", deps.handleCancelQuery)
+				}
+
+				if opts.MutateService != nil {
+					authed.POST("/connections/:id/mutations/preview", deps.handlePreviewRowMutation)
+					authed.POST("/connections/:id/rows/insert", deps.handleInsertRow)
+					authed.POST("/connections/:id/rows/update", deps.handleUpdateRow)
+					authed.POST("/connections/:id/rows/delete", deps.handleDeleteRow)
+					authed.POST("/connections/:id/schema/preview", deps.handlePreviewSchemaOp)
+					authed.POST("/connections/:id/schema/apply", deps.handleApplySchemaOp)
+					authed.POST("/connections/:id/sql/write/preview", deps.handlePreviewWriteSQL)
+					authed.POST("/connections/:id/sql/write/execute", deps.handleExecuteWriteSQL)
+					authed.POST("/connections/:id/transactions", deps.handleBeginTx)
+					authed.GET("/connections/:id/transactions/:txId", deps.handleGetTx)
+					authed.POST("/connections/:id/transactions/:txId/commit", deps.handleCommitTx)
+					authed.POST("/connections/:id/transactions/:txId/rollback", deps.handleRollbackTx)
 				}
 
 				adminUsers := authed.Group("")

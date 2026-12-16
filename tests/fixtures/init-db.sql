@@ -1,6 +1,8 @@
 -- Synthetic disposable fixture schema and least-privilege test accounts
 -- for Phase 2+ MySQL 8.4 and MariaDB 11.4 integration testing.
 
+SET NAMES utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS dbmanager_sandbox
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
@@ -145,5 +147,8 @@ GRANT SELECT ON dbmanager_sandbox.customers TO 'dbm_restricted'@'%';
 
 CREATE USER IF NOT EXISTS 'dbm_operator'@'%' IDENTIFIED BY 'dev-only-operator-pass';
 GRANT SELECT, SHOW VIEW, INSERT, UPDATE, DELETE ON dbmanager_sandbox.* TO 'dbm_operator'@'%';
+
+CREATE USER IF NOT EXISTS 'dbm_ddl_admin'@'%' IDENTIFIED BY 'dev-only-ddl-pass';
+GRANT SELECT, SHOW VIEW, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES ON dbmanager_sandbox.* TO 'dbm_ddl_admin'@'%';
 
 FLUSH PRIVILEGES;

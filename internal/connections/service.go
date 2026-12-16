@@ -16,9 +16,11 @@ import (
 )
 
 var (
-	ErrInvalidProfile   = errors.New("invalid connection profile")
-	ErrAccessDenied     = errors.New("access to this connection profile is denied")
-	ErrProfileNotFound  = errors.New("connection profile not found")
+	ErrInvalidProfile        = errors.New("invalid connection profile")
+	ErrAccessDenied          = errors.New("access to this connection profile is denied")
+	ErrProfileNotFound       = errors.New("connection profile not found")
+	ErrWriteAccessDenied     = errors.New("write access is not enabled for this user or connection profile")
+	ErrWriteIdentityRequired = errors.New("a separate write database user must be configured before write operations are allowed")
 )
 
 // ProfileView is the non-secret connection profile DTO returned to clients.
@@ -33,7 +35,10 @@ type ProfileView struct {
 	SSLCAPath        string    `json:"ssl_ca_path"`
 	Username         string    `json:"username"`
 	HasSavedPassword bool      `json:"has_saved_password"`
+	WriteUsername    string    `json:"write_username"`
+	HasWritePassword bool      `json:"has_write_password"`
 	ReadOnly         bool      `json:"read_only"`
+	CanWrite         bool      `json:"can_write"`
 	IsProduction     bool      `json:"is_production"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
@@ -50,24 +55,29 @@ type CreateInput struct {
 	SSLCAPath       string
 	Username        string
 	Password        string
+	WriteUsername   string
+	WritePassword   string
 	ReadOnly        bool
 	IsProduction    bool
 }
 
 // UpdateInput captures mutable fields when updating an existing connection profile.
 type UpdateInput struct {
-	Name            *string
-	Dialect         *string
-	Host            *string
-	Port            *int
-	DefaultDatabase *string
-	TLSMode         *string
-	SSLCAPath       *string
-	Username        *string
-	Password        *string
-	ClearPassword   bool
-	ReadOnly        *bool
-	IsProduction    *bool
+	Name               *string
+	Dialect            *string
+	Host               *string
+	Port               *int
+	DefaultDatabase    *string
+	TLSMode            *string
+	SSLCAPath          *string
+	Username           *string
+	Password           *string
+	ClearPassword      bool
+	WriteUsername      *string
+	WritePassword      *string
+	ClearWritePassword bool
+	ReadOnly           *bool
+	IsProduction       *bool
 }
 
 // DialTarget contains resolved, policy-checked connection parameters and optional decrypted secret.
@@ -156,6 +166,10 @@ func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput
 	if username == "" || len(username) > 80 {
 		return ProfileView{}, fmt.Errorf("%w: database username is required", ErrInvalidProfile)
 	}
+	writeUsername := strings.TrimSpace(in.WriteUsername)
+	if len(writeUsername) > 80 {
+		return ProfileView{}, fmt.Errorf("%w: write username exceeds 80 characters", ErrInvalidProfile)
+	}
 	defaultDB := strings.TrimSpace(in.DefaultDatabase)
 	if len(defaultDB) > 64 {
 		return ProfileView{}, fmt.Errorf("%w: default database exceeds 64 characters", ErrInvalidProfile)
@@ -170,25 +184,36 @@ func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput
 			return ProfileView{}, err
 		}
 	}
+	var writeEncSecret, writeNonce []byte
+	if in.WritePassword != "" {
+		writeEncSecret, writeNonce, err = EncryptSecret(s.masterKey, profileWriteAAD(id, dialect, host), in.WritePassword)
+		if err != nil {
+			return ProfileView{}, err
+		}
+	}
 
 	profile := storage.ConnectionProfile{
-		ID:              id,
-		Name:            name,
-		Dialect:         dialect,
-		Host:            host,
-		Port:            in.Port,
-		DefaultDatabase: defaultDB,
-		TLSMode:         tlsMode,
-		SSLCA:           cleanCA,
-		Username:        username,
-		EncryptedSecret: encSecret,
-		SecretNonce:     nonce,
-		KeyVersion:      1,
-		ReadOnly:        in.ReadOnly,
-		IsProduction:    in.IsProduction,
-		CreatedBy:       actor.ID,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                   id,
+		Name:                 name,
+		Dialect:              dialect,
+		Host:                 host,
+		Port:                 in.Port,
+		DefaultDatabase:      defaultDB,
+		TLSMode:              tlsMode,
+		SSLCA:                cleanCA,
+		Username:             username,
+		EncryptedSecret:      encSecret,
+		SecretNonce:          nonce,
+		KeyVersion:           1,
+		WriteUsername:        writeUsername,
+		WriteEncryptedSecret: writeEncSecret,
+		WriteSecretNonce:     writeNonce,
+		WriteKeyVersion:      1,
+		ReadOnly:             in.ReadOnly,
+		IsProduction:         in.IsProduction,
+		CreatedBy:            actor.ID,
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}
 	if err := s.repo.CreateConnectionProfile(ctx, profile); err != nil {
 		return ProfileView{}, err
@@ -210,6 +235,7 @@ func (s *Service) Update(ctx context.Context, actor storage.User, id string, in 
 	}
 
 	oldAAD := profileAAD(existing.ID, existing.Dialect, existing.Host)
+	oldWriteAAD := profileWriteAAD(existing.ID, existing.Dialect, existing.Host)
 	reencryptExisting := false
 
 	if in.Name != nil {
@@ -270,6 +296,13 @@ func (s *Service) Update(ctx context.Context, actor storage.User, id string, in 
 		}
 		existing.Username = u
 	}
+	if in.WriteUsername != nil {
+		wu := strings.TrimSpace(*in.WriteUsername)
+		if len(wu) > 80 {
+			return ProfileView{}, fmt.Errorf("%w: write username exceeds 80 characters", ErrInvalidProfile)
+		}
+		existing.WriteUsername = wu
+	}
 	if in.ReadOnly != nil {
 		existing.ReadOnly = *in.ReadOnly
 	}
@@ -299,6 +332,30 @@ func (s *Service) Update(ctx context.Context, actor storage.User, id string, in 
 		}
 		existing.EncryptedSecret = enc
 		existing.SecretNonce = nonce
+	}
+
+	newWriteAAD := profileWriteAAD(existing.ID, existing.Dialect, existing.Host)
+	if in.ClearWritePassword {
+		existing.WriteEncryptedSecret = nil
+		existing.WriteSecretNonce = nil
+	} else if in.WritePassword != nil && *in.WritePassword != "" {
+		enc, nonce, err := EncryptSecret(s.masterKey, newWriteAAD, *in.WritePassword)
+		if err != nil {
+			return ProfileView{}, err
+		}
+		existing.WriteEncryptedSecret = enc
+		existing.WriteSecretNonce = nonce
+	} else if reencryptExisting && len(existing.WriteEncryptedSecret) > 0 {
+		plain, err := DecryptSecret(s.masterKey, oldWriteAAD, existing.WriteEncryptedSecret, existing.WriteSecretNonce)
+		if err != nil {
+			return ProfileView{}, err
+		}
+		enc, nonce, err := EncryptSecret(s.masterKey, newWriteAAD, plain)
+		if err != nil {
+			return ProfileView{}, err
+		}
+		existing.WriteEncryptedSecret = enc
+		existing.WriteSecretNonce = nonce
 	}
 
 	existing.UpdatedAt = s.now().UTC()
@@ -334,7 +391,8 @@ func (s *Service) ListForActor(ctx context.Context, actor storage.User) ([]Profi
 	}
 	out := make([]ProfileView, 0, len(profiles))
 	for _, p := range profiles {
-		out = append(out, ToProfileView(p))
+		canWrite := s.canActorWriteProfile(ctx, actor, p)
+		out = append(out, toProfileView(p, canWrite))
 	}
 	return out, nil
 }
@@ -345,7 +403,8 @@ func (s *Service) GetForActor(ctx context.Context, actor storage.User, id string
 	if err != nil {
 		return ProfileView{}, err
 	}
-	return ToProfileView(p), nil
+	canWrite := s.canActorWriteProfile(ctx, actor, p)
+	return toProfileView(p, canWrite), nil
 }
 
 // ResolveDialTarget verifies actor authorization, re-validates outbound network policy, and decrypts any saved secret.
@@ -375,6 +434,88 @@ func (s *Service) ResolveDialTarget(ctx context.Context, actor storage.User, id 
 		Password:    password,
 		SSLCAAbs:    absCA,
 	}, nil
+}
+
+// ResolveWriteDialTarget enforces write RBAC, non-read-only profile state, separate write identity, and network/TLS policy.
+func (s *Service) ResolveWriteDialTarget(ctx context.Context, actor storage.User, id string) (DialTarget, error) {
+	p, grant, err := s.authorizeWriteProfile(ctx, actor, id)
+	if err != nil {
+		return DialTarget{}, err
+	}
+	_ = grant
+	if p.ReadOnly {
+		return DialTarget{}, ErrWriteAccessDenied
+	}
+	if strings.TrimSpace(p.WriteUsername) == "" {
+		return DialTarget{}, ErrWriteIdentityRequired
+	}
+	ips, err := s.netPolicy.ValidateAndResolve(ctx, p.Host, p.Port)
+	if err != nil {
+		return DialTarget{}, err
+	}
+	_, absCA, err := s.resolveCAPath(p.SSLCA)
+	if err != nil {
+		return DialTarget{}, err
+	}
+	var password string
+	if len(p.WriteEncryptedSecret) > 0 {
+		password, err = DecryptSecret(s.masterKey, profileWriteAAD(p.ID, p.Dialect, p.Host), p.WriteEncryptedSecret, p.WriteSecretNonce)
+		if err != nil {
+			return DialTarget{}, err
+		}
+	}
+	writeProfile := p
+	writeProfile.Username = p.WriteUsername
+	return DialTarget{
+		Profile:     writeProfile,
+		ResolvedIPs: ips,
+		Password:    password,
+		SSLCAAbs:    absCA,
+	}, nil
+}
+
+func (s *Service) canActorWriteProfile(ctx context.Context, actor storage.User, p storage.ConnectionProfile) bool {
+	if p.ReadOnly || strings.TrimSpace(p.WriteUsername) == "" {
+		return false
+	}
+	if actor.Role == storage.RoleAdmin {
+		return true
+	}
+	if actor.Role != storage.RoleOperator {
+		return false
+	}
+	grant, err := s.repo.GetConnectionGrant(ctx, actor.ID, p.ID)
+	if err != nil {
+		return false
+	}
+	return grant.AccessLevel == "operator" && grant.AllowWrite
+}
+
+func (s *Service) authorizeWriteProfile(ctx context.Context, actor storage.User, connectionID string) (storage.ConnectionProfile, storage.ConnectionGrant, error) {
+	p, err := s.repo.GetConnectionProfile(ctx, connectionID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return storage.ConnectionProfile{}, storage.ConnectionGrant{}, ErrProfileNotFound
+		}
+		return storage.ConnectionProfile{}, storage.ConnectionGrant{}, err
+	}
+	if actor.Role == storage.RoleAdmin {
+		return p, storage.ConnectionGrant{AccessLevel: "operator", AllowWrite: true}, nil
+	}
+	if actor.Role == storage.RoleViewer {
+		return storage.ConnectionProfile{}, storage.ConnectionGrant{}, ErrWriteAccessDenied
+	}
+	grant, err := s.repo.GetConnectionGrant(ctx, actor.ID, connectionID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return storage.ConnectionProfile{}, storage.ConnectionGrant{}, ErrAccessDenied
+		}
+		return storage.ConnectionProfile{}, storage.ConnectionGrant{}, err
+	}
+	if actor.Role != storage.RoleOperator || grant.AccessLevel != "operator" || !grant.AllowWrite {
+		return storage.ConnectionProfile{}, storage.ConnectionGrant{}, ErrWriteAccessDenied
+	}
+	return p, grant, nil
 }
 
 // GrantAccess assigns a connection profile grant to a user (admin-only).
@@ -485,8 +626,12 @@ func validateTLSMode(raw string) (string, error) {
 	}
 }
 
-// ToProfileView maps a stored ConnectionProfile to its secret-free view DTO.
+// ToProfileView maps a stored ConnectionProfile to its secret-free admin view DTO.
 func ToProfileView(p storage.ConnectionProfile) ProfileView {
+	return toProfileView(p, !p.ReadOnly && strings.TrimSpace(p.WriteUsername) != "")
+}
+
+func toProfileView(p storage.ConnectionProfile, canWrite bool) ProfileView {
 	return ProfileView{
 		ID:               p.ID,
 		Name:             p.Name,
@@ -498,7 +643,10 @@ func ToProfileView(p storage.ConnectionProfile) ProfileView {
 		SSLCAPath:        p.SSLCA,
 		Username:         p.Username,
 		HasSavedPassword: len(p.EncryptedSecret) > 0,
+		WriteUsername:    p.WriteUsername,
+		HasWritePassword: len(p.WriteEncryptedSecret) > 0,
 		ReadOnly:         p.ReadOnly,
+		CanWrite:         canWrite,
 		IsProduction:     p.IsProduction,
 		CreatedAt:        p.CreatedAt,
 		UpdatedAt:        p.UpdatedAt,

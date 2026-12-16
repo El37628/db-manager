@@ -513,6 +513,43 @@ func tokenizeMySQL(src string) ([]sqlToken, error) {
 	return tokens, nil
 }
 
+// TokenKind classifies lexical tokens emitted by TokenizeMySQL.
+type TokenKind = tokenKind
+
+const (
+	TokWord        TokenKind = tokWord
+	TokQuotedIdent TokenKind = tokQuotedIdent
+	TokString      TokenKind = tokString
+	TokNumber      TokenKind = tokNumber
+	TokVar         TokenKind = tokVar
+	TokSemicolon   TokenKind = tokSemicolon
+	TokLParen      TokenKind = tokLParen
+	TokRParen      TokenKind = tokRParen
+	TokPunct       TokenKind = tokPunct
+)
+
+// Token represents a lexical token extracted from MySQL/MariaDB SQL.
+type Token struct {
+	Kind  TokenKind
+	Raw   string
+	Upper string
+	Start int
+	End   int
+}
+
+// TokenizeMySQL scans SQL including executable comments (/*! ... */ and /*M! ... */).
+func TokenizeMySQL(src string) ([]Token, error) {
+	raw, err := tokenizeMySQL(src)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Token, len(raw))
+	for i, t := range raw {
+		out[i] = Token{Kind: t.kind, Raw: t.raw, Upper: t.upper, Start: t.start, End: t.end}
+	}
+	return out, nil
+}
+
 func isWordStart(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
 }

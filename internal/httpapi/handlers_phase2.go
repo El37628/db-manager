@@ -12,6 +12,7 @@ import (
 	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/database"
+	"github.com/db-manager/db-manager/internal/mutate"
 	"github.com/db-manager/db-manager/internal/policy"
 	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
@@ -26,6 +27,7 @@ type phase2Deps struct {
 	schemaSvc *schema.Service
 	browseSvc *browse.Service
 	querySvc  *query.Service
+	mutateSvc *mutate.Service
 	auditRec  *audit.Recorder
 	cookies   CookiePolicy
 }
@@ -223,6 +225,8 @@ func (d *phase2Deps) handleCreateConnection(c *gin.Context) {
 		SSLCAPath       string `json:"ssl_ca_path"`
 		Username        string `json:"username"`
 		Password        string `json:"password"`
+		WriteUsername   string `json:"write_username"`
+		WritePassword   string `json:"write_password"`
 		ReadOnly        *bool  `json:"read_only"`
 		IsProduction    bool   `json:"is_production"`
 	}
@@ -243,6 +247,8 @@ func (d *phase2Deps) handleCreateConnection(c *gin.Context) {
 		SSLCAPath:       req.SSLCAPath,
 		Username:        req.Username,
 		Password:        req.Password,
+		WriteUsername:   req.WriteUsername,
+		WritePassword:   req.WritePassword,
 		ReadOnly:        readOnly,
 		IsProduction:    req.IsProduction,
 	})
@@ -260,35 +266,41 @@ func (d *phase2Deps) handleUpdateConnection(c *gin.Context) {
 	user, _ := currentAuthUser(c)
 	connID := c.Param("id")
 	var req struct {
-		Name            *string `json:"name"`
-		Dialect         *string `json:"dialect"`
-		Host            *string `json:"host"`
-		Port            *int    `json:"port"`
-		DefaultDatabase *string `json:"default_database"`
-		TLSMode         *string `json:"tls_mode"`
-		SSLCAPath       *string `json:"ssl_ca_path"`
-		Username        *string `json:"username"`
-		Password        *string `json:"password"`
-		ClearPassword   bool    `json:"clear_password"`
-		ReadOnly        *bool   `json:"read_only"`
-		IsProduction    *bool   `json:"is_production"`
+		Name               *string `json:"name"`
+		Dialect            *string `json:"dialect"`
+		Host               *string `json:"host"`
+		Port               *int    `json:"port"`
+		DefaultDatabase    *string `json:"default_database"`
+		TLSMode            *string `json:"tls_mode"`
+		SSLCAPath          *string `json:"ssl_ca_path"`
+		Username           *string `json:"username"`
+		Password           *string `json:"password"`
+		ClearPassword      bool    `json:"clear_password"`
+		WriteUsername      *string `json:"write_username"`
+		WritePassword      *string `json:"write_password"`
+		ClearWritePassword bool    `json:"clear_write_password"`
+		ReadOnly           *bool   `json:"read_only"`
+		IsProduction       *bool   `json:"is_production"`
 	}
 	if !bindJSONBody(c, &req) {
 		return
 	}
 	item, err := d.connSvc.Update(c.Request.Context(), user, connID, connections.UpdateInput{
-		Name:            req.Name,
-		Dialect:         req.Dialect,
-		Host:            req.Host,
-		Port:            req.Port,
-		DefaultDatabase: req.DefaultDatabase,
-		TLSMode:         req.TLSMode,
-		SSLCAPath:       req.SSLCAPath,
-		Username:        req.Username,
-		Password:        req.Password,
-		ClearPassword:   req.ClearPassword,
-		ReadOnly:        req.ReadOnly,
-		IsProduction:    req.IsProduction,
+		Name:               req.Name,
+		Dialect:            req.Dialect,
+		Host:               req.Host,
+		Port:               req.Port,
+		DefaultDatabase:    req.DefaultDatabase,
+		TLSMode:            req.TLSMode,
+		SSLCAPath:          req.SSLCAPath,
+		Username:           req.Username,
+		Password:           req.Password,
+		ClearPassword:      req.ClearPassword,
+		WriteUsername:      req.WriteUsername,
+		WritePassword:      req.WritePassword,
+		ClearWritePassword: req.ClearWritePassword,
+		ReadOnly:           req.ReadOnly,
+		IsProduction:       req.IsProduction,
 	})
 	if err != nil {
 		d.recordAudit(c, user.ID, connID, "", "connections.update", "failed", start)
@@ -328,13 +340,19 @@ func (d *phase2Deps) handleCheckConnection(c *gin.Context) {
 	start := time.Now()
 	user, _ := currentAuthUser(c)
 	connID := c.Param("id")
-	res, err := d.poolReg.Diagnose(c.Request.Context(), user, connID)
+	mode := connections.PoolModeRead
+	auditCat := "connections.check"
+	if strings.EqualFold(strings.TrimSpace(c.Query("mode")), "write") {
+		mode = connections.PoolModeWrite
+		auditCat = "connections.check_write"
+	}
+	res, err := d.poolReg.DiagnoseMode(c.Request.Context(), user, connID, mode)
 	if err != nil {
-		d.recordAudit(c, user.ID, connID, "", "connections.check", "failed", start)
+		d.recordAudit(c, user.ID, connID, "", auditCat, "failed", start)
 		writeDomainError(c, err)
 		return
 	}
-	d.recordAudit(c, user.ID, connID, "", "connections.check", "ok", start)
+	d.recordAudit(c, user.ID, connID, "", auditCat, "ok", start)
 	c.JSON(http.StatusOK, gin.H{"diagnostic": res})
 }
 
@@ -344,6 +362,9 @@ func (d *phase2Deps) handleListGrants(c *gin.Context) {
 	if err != nil {
 		writeDomainError(c, err)
 		return
+	}
+	if grants == nil {
+		grants = make([]storage.ConnectionGrant, 0)
 	}
 	c.JSON(http.StatusOK, gin.H{"grants": grants})
 }
@@ -544,8 +565,10 @@ func writeDomainError(c *gin.Context, err error) {
 		WriteError(c, http.StatusConflict, ErrConflict, "instance setup has already completed")
 	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, auth.ErrInvalidInput), errors.Is(err, connections.ErrInvalidProfile), errors.Is(err, schema.ErrInvalidIdentifier):
 		WriteError(c, http.StatusBadRequest, ErrBadRequest, err.Error())
-	case errors.Is(err, connections.ErrAccessDenied), errors.Is(err, policy.ErrNetworkBlocked), errors.Is(err, policy.ErrPortNotAllowed):
+	case errors.Is(err, connections.ErrAccessDenied), errors.Is(err, connections.ErrWriteAccessDenied), errors.Is(err, policy.ErrNetworkBlocked), errors.Is(err, policy.ErrPortNotAllowed):
 		WriteError(c, http.StatusForbidden, ErrPermissionDenied, err.Error())
+	case errors.Is(err, connections.ErrWriteIdentityRequired):
+		WriteError(c, http.StatusUnprocessableEntity, ErrUnsupportedFeature, err.Error())
 	case errors.Is(err, policy.ErrInvalidHostOrPort), errors.Is(err, policy.ErrDNSResolutionEmpty):
 		WriteError(c, http.StatusBadRequest, ErrBadRequest, err.Error())
 	case errors.Is(err, connections.ErrMasterKeyRequired), errors.Is(err, connections.ErrSecretDecrypt):

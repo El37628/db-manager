@@ -39,33 +39,37 @@ type Session struct {
 
 // ConnectionProfile stores non-secret metadata and optional encrypted credential ciphertext.
 type ConnectionProfile struct {
-	ID              string
-	Name            string
-	Dialect         string
-	Host            string
-	Port            int
-	DefaultDatabase string
-	TLSMode         string
-	SSLCA           string
-	Username        string
-	EncryptedSecret []byte
-	SecretNonce     []byte
-	KeyVersion      int
-	ReadOnly        bool
-	IsProduction    bool
-	CreatedBy       string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID                   string
+	Name                 string
+	Dialect              string
+	Host                 string
+	Port                 int
+	DefaultDatabase      string
+	TLSMode              string
+	SSLCA                string
+	Username             string
+	EncryptedSecret      []byte
+	SecretNonce          []byte
+	KeyVersion           int
+	WriteUsername        string
+	WriteEncryptedSecret []byte
+	WriteSecretNonce     []byte
+	WriteKeyVersion      int
+	ReadOnly             bool
+	IsProduction         bool
+	CreatedBy            string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 // ConnectionGrant maps a user to an explicit connection profile with scoped permissions.
 type ConnectionGrant struct {
-	ID           string
-	UserID       string
-	ConnectionID string
-	AccessLevel  string
-	AllowWrite   bool
-	CreatedAt    time.Time
+	ID           string    `json:"id"`
+	UserID       string    `json:"user_id"`
+	ConnectionID string    `json:"connection_id"`
+	AccessLevel  string    `json:"access_level"`
+	AllowWrite   bool      `json:"allow_write"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // JobStatus tracks bounded import/export worker execution states.
@@ -100,15 +104,15 @@ type Job struct {
 
 // AuditEvent captures metadata-only operational auditing without storing SQL or cell data by default.
 type AuditEvent struct {
-	ID                string
-	RequestID         string
-	ActorUserID       string
-	ConnectionID      string
-	DatabaseName      string
-	OperationCategory string
-	Status            string
-	DurationMS        int64
-	CreatedAt         time.Time
+	ID                string    `json:"id"`
+	RequestID         string    `json:"request_id"`
+	ActorUserID       string    `json:"actor_user_id"`
+	ConnectionID      string    `json:"connection_id"`
+	DatabaseName      string    `json:"database_name"`
+	OperationCategory string    `json:"operation_category"`
+	Status            string    `json:"status"`
+	DurationMS        int64     `json:"duration_ms"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // AppSetting stores non-secret application key/value preferences.

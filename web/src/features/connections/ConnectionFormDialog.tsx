@@ -43,6 +43,9 @@ export function ConnectionFormDialog({
   const [username, setUsername] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [clearPassword, setClearPassword] = React.useState(false);
+  const [writeUsername, setWriteUsername] = React.useState("");
+  const [writePassword, setWritePassword] = React.useState("");
+  const [clearWritePassword, setClearWritePassword] = React.useState(false);
   const [readOnly, setReadOnly] = React.useState(true);
   const [isProduction, setIsProduction] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -69,6 +72,9 @@ export function ConnectionFormDialog({
       setUsername(editing.username);
       setPassword("");
       setClearPassword(false);
+      setWriteUsername(editing.write_username ?? "");
+      setWritePassword("");
+      setClearWritePassword(false);
       setReadOnly(editing.read_only);
       setIsProduction(editing.is_production);
     } else {
@@ -82,6 +88,9 @@ export function ConnectionFormDialog({
       setUsername("");
       setPassword("");
       setClearPassword(false);
+      setWriteUsername("");
+      setWritePassword("");
+      setClearWritePassword(false);
       setReadOnly(true);
       setIsProduction(false);
     }
@@ -130,6 +139,7 @@ export function ConnectionFormDialog({
         tls_mode: tlsMode,
         ssl_ca_path: sslCAPath.trim(),
         username: username.trim(),
+        write_username: readOnly ? "" : writeUsername.trim(),
         read_only: readOnly,
         is_production: isProduction,
       };
@@ -137,6 +147,11 @@ export function ConnectionFormDialog({
         payload.password = password;
       } else if (editing && clearPassword) {
         payload.clear_password = true;
+      }
+      if (!readOnly && writePassword) {
+        payload.write_password = writePassword;
+      } else if (editing && (readOnly || clearWritePassword)) {
+        payload.clear_write_password = true;
       }
       await onSave(payload, editing?.id);
       onClose();
@@ -366,6 +381,60 @@ export function ConnectionFormDialog({
             <span>Flag as production target</span>
           </label>
         </div>
+
+        {!readOnly ? (
+          <div className="space-y-3 rounded-md border border-line bg-surface p-3">
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-ink">
+                Separate write-mode database identity
+              </p>
+              <p className="text-xs leading-[1.45] text-ink-secondary">
+                Read-only exploration continues using the viewer username above. Writes, row edits, and schema operations run exclusively through this write user.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="conn-write-user">Write user</Label>
+                <Input
+                  id="conn-write-user"
+                  name="writeUsername"
+                  placeholder="e.g. dbm_operator"
+                  value={writeUsername}
+                  onChange={(e) => setWriteUsername(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="conn-write-pass">Write password (optional)</Label>
+                <Input
+                  id="conn-write-pass"
+                  name="writePassword"
+                  type="password"
+                  autoComplete="new-password"
+                  value={writePassword}
+                  onChange={(e) => setWritePassword(e.target.value)}
+                  aria-describedby="conn-write-pass-hint"
+                />
+                <p id="conn-write-pass-hint" className="text-xs text-ink-secondary">
+                  {editing?.has_write_password
+                    ? "Encrypted separately via AES-GCM. Leave blank to keep existing write password."
+                    : "Encrypted separately via AES-GCM with a distinct write-mode key binding."}
+                </p>
+              </div>
+            </div>
+            {editing?.has_write_password ? (
+              <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={clearWritePassword}
+                  onChange={(e) => setClearWritePassword(e.target.checked)}
+                  className="accent-accent"
+                />
+                <span>Remove stored write password</span>
+              </label>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
           <Button type="button" variant="secondary" onClick={onClose}>

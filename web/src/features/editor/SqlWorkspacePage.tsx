@@ -2,15 +2,18 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Check,
   History,
   Lock,
   Play,
   Plus,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Square,
   TerminalSquare,
   Trash2,
+  Unlock,
   X,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -29,11 +32,17 @@ import {
 import { SqlResultsGrid } from "@/features/editor/SqlResultsGrid";
 import {
   ApiClientError,
+  beginSqlTransaction,
   cancelSqlQuery,
+  commitSqlTransaction,
   createSqlQuery,
+  executeWriteSql,
   explainSqlQuery,
+  previewWriteSql,
+  rollbackSqlTransaction,
   type TableMetadata,
   type TableSummary,
+  type WriteSQLPreviewResponse,
 } from "@/lib/api/client";
 import { useConnectionsQuery, useDocumentTitle, useSchemasQuery } from "@/lib/api/queries";
 import { streamSqlQuery } from "@/lib/api/query-stream";
@@ -138,6 +147,26 @@ export function SqlWorkspacePage() {
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [actionWarning, setActionWarning] = React.useState("");
   const [cancelNotice, setCancelNotice] = React.useState("");
+  const [writeBusy, setWriteBusy] = React.useState(false);
+  const [txBusy, setTxBusy] = React.useState(false);
+  const [writePreview, setWritePreview] = React.useState<WriteSQLPreviewResponse | null>(null);
+  const [writePendingSql, setWritePendingSql] = React.useState("");
+  const [writePendingTxId, setWritePendingTxId] = React.useState("");
+
+  const canWrite = Boolean(selectedConn && !selectedConn.read_only && selectedConn.can_write);
+  const hasOpenTx = activeTab.txSession?.status === "open";
+
+  React.useEffect(() => {
+    setWritePreview(null);
+    setWritePendingSql("");
+    setWritePendingTxId("");
+  }, [activeTab.id]);
+
+  React.useEffect(() => {
+    if (activeTab.writeMode && selectedConn && !canWrite) {
+      updateTab(activeTab.id, { writeMode: false, txSession: null });
+    }
+  }, [activeTab.id, activeTab.writeMode, canWrite, selectedConn, updateTab]);
 
   React.useEffect(() => {
     const controllers = streamAbortsRef.current;
@@ -284,10 +313,182 @@ export function SqlWorkspacePage() {
     }
   };
 
+  const handleToggleWriteMode = () => {
+    setActionWarning("");
+    if (activeTab.writeMode) {
+      if (hasOpenTx) {
+        setActionWarning("Commit or roll back the open transaction before switching back to read-only mode.");
+        return;
+      }
+      updateTab(activeTab.id, { writeMode: false });
+      announce("Switched SQL tab to read-only mode");
+      return;
+    }
+    if (!canWrite) {
+      setActionWarning("Write mode requires a write-enabled connection and write permission.");
+      return;
+    }
+    updateTab(activeTab.id, { writeMode: true, error: "" });
+    announce("Enabled opt-in write mode for this SQL tab");
+  };
+
+  const handleBeginTx = async () => {
+    if (!selectedConnId || !canWrite) {
+      return;
+    }
+    setActionWarning("");
+    setTxBusy(true);
+    try {
+      const snap = await beginSqlTransaction(selectedConnId, {
+        schema: selectedSchema || undefined,
+      });
+      updateTab(activeTab.id, {
+        connectionId: selectedConnId,
+        schema: selectedSchema,
+        txSession: snap,
+        error: "",
+      });
+      announce(`Started pinned transaction ${snap.tx_id.slice(0, 8)}`);
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : "Failed to start pinned transaction.";
+      setActionWarning(msg);
+    } finally {
+      setTxBusy(false);
+    }
+  };
+
+  const handleFinishTx = async (commit: boolean) => {
+    const tx = activeTab.txSession;
+    if (!selectedConnId || !tx || tx.status !== "open") {
+      return;
+    }
+    setActionWarning("");
+    setTxBusy(true);
+    try {
+      const snap = commit
+        ? await commitSqlTransaction(selectedConnId, tx.tx_id)
+        : await rollbackSqlTransaction(selectedConnId, tx.tx_id);
+      updateTab(activeTab.id, { txSession: snap, error: "" });
+      announce(commit ? "Committed pinned transaction" : "Rolled back pinned transaction");
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : commit
+            ? "Failed to commit pinned transaction."
+            : "Failed to roll back pinned transaction.";
+      setActionWarning(msg);
+      if (commit) {
+        updateTab(activeTab.id, {
+          txSession: { ...tx, status: "unknown" },
+        });
+      }
+    } finally {
+      setTxBusy(false);
+    }
+  };
+
+  const handlePreviewWriteSQL = async (sqlText: string) => {
+    const trimmed = sqlText.trim();
+    setActionWarning("");
+    setCancelNotice("");
+    if (!selectedConnId || !canWrite) {
+      setActionWarning("Select a write-enabled connection with write permissions.");
+      return;
+    }
+    if (!trimmed) {
+      setActionWarning("Enter a single DML or supported DDL statement to preview.");
+      return;
+    }
+    const openTxId = activeTab.txSession?.status === "open" ? activeTab.txSession.tx_id : "";
+    setWriteBusy(true);
+    updateTab(activeTab.id, { error: "" });
+    try {
+      const res = await previewWriteSql(selectedConnId, {
+        sql: trimmed,
+        schema: selectedSchema || undefined,
+        tx_id: openTxId || undefined,
+      });
+      setWritePendingSql(trimmed);
+      setWritePendingTxId(openTxId);
+      setWritePreview(res);
+      announce(`Prepared ${res.statement_type} write preview`);
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : "Failed to preview write SQL.";
+      updateTab(activeTab.id, { error: msg });
+      announce(`Write SQL preview rejected: ${msg}`);
+    } finally {
+      setWriteBusy(false);
+    }
+  };
+
+  const handleConfirmWriteSQL = async () => {
+    if (!writePreview || !selectedConnId) {
+      return;
+    }
+    const pendingSql = writePendingSql;
+    const pendingTxId = writePendingTxId;
+    const token = writePreview.confirmation_token;
+    setWriteBusy(true);
+    try {
+      const res = await executeWriteSql(selectedConnId, {
+        sql: pendingSql,
+        schema: selectedSchema || undefined,
+        tx_id: pendingTxId || undefined,
+        confirmation_token: token,
+      });
+      const currentTx = activeTab.txSession;
+      let nextTx = currentTx;
+      if (pendingTxId && currentTx && currentTx.tx_id === pendingTxId) {
+        if (res.tx_state === "open") {
+          nextTx = {
+            ...currentTx,
+            statement_count: currentTx.statement_count + 1,
+            last_used_at: new Date().toISOString(),
+          };
+        } else if (res.tx_state !== "none") {
+          nextTx = { ...currentTx, status: res.tx_state };
+        }
+      }
+      updateTab(activeTab.id, {
+        lastExecutedSql: activeTab.sql,
+        lastWriteResult: res,
+        txSession: nextTx,
+        error: "",
+      });
+      setWritePreview(null);
+      setWritePendingSql("");
+      setWritePendingTxId("");
+      if (res.is_ddl) {
+        void queryClient.invalidateQueries({ queryKey: ["explorer", selectedConnId] });
+      }
+      if (res.status === "unknown") {
+        announce("Write outcome unknown. Inspect target state before retrying.");
+      } else {
+        announce(
+          `Executed ${res.statement_type}: ${formatNumber(res.affected_rows)} affected rows in ${res.duration_ms} ms`,
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : "Failed to execute write SQL.";
+      setWritePreview(null);
+      setWritePendingSql("");
+      setWritePendingTxId("");
+      updateTab(activeTab.id, { error: msg });
+      announce(`Write SQL execution failed: ${msg}`);
+    } finally {
+      setWriteBusy(false);
+    }
+  };
+
   const handleRunSelection = () => {
     const selected = editorRef.current?.getSelectedText() ?? "";
     if (!selected) {
       setActionWarning("Select SQL text in the editor first to run a selection.");
+      return;
+    }
+    if (activeTab.writeMode) {
+      void handlePreviewWriteSQL(selected);
       return;
     }
     void executeStatement(selected);
@@ -355,10 +556,17 @@ export function SqlWorkspacePage() {
             <h1 className="text-[1.375rem] font-semibold leading-[1.25] tracking-[-0.015em] text-ink">
               SQL workspace
             </h1>
-            <Badge tone="neutral">
-              <Lock className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-              <span>Read-only mode</span>
-            </Badge>
+            {activeTab.writeMode ? (
+              <Badge tone="warning">
+                <Unlock className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>Write mode</span>
+              </Badge>
+            ) : (
+              <Badge tone="neutral">
+                <Lock className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>Read-only mode</span>
+              </Badge>
+            )}
             {selectedConn?.is_production ? (
               <Badge tone="warning">
                 <ShieldAlert className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
@@ -367,11 +575,33 @@ export function SqlWorkspacePage() {
             ) : null}
           </div>
           <p className="text-sm leading-[1.55] text-ink-secondary max-w-[68ch]">
-            Bounded single-statement read-only SQL execution with NDJSON streaming and explicit cancellation.
+            {activeTab.writeMode
+              ? "Opt-in single-statement write mode with preview confirmation and bounded pinned transactions."
+              : "Bounded single-statement read-only SQL execution with NDJSON streaming and explicit cancellation."}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canWrite ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isRunning || writeBusy || txBusy}
+              onClick={handleToggleWriteMode}
+            >
+              {activeTab.writeMode ? (
+                <>
+                  <Lock className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Switch to read-only</span>
+                </>
+              ) : (
+                <>
+                  <Unlock className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Enable write mode</span>
+                </>
+              )}
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"
@@ -470,8 +700,15 @@ export function SqlWorkspacePage() {
                 <Select
                   id="sql-connection-select"
                   value={selectedConnId}
+                  disabled={hasOpenTx}
                   onChange={(e) =>
-                    updateTab(activeTab.id, { connectionId: e.target.value, schema: "" })
+                    updateTab(activeTab.id, {
+                      connectionId: e.target.value,
+                      schema: "",
+                      writeMode: false,
+                      txSession: null,
+                      lastWriteResult: null,
+                    })
                   }
                   className="h-9 sm:min-w-48 text-base sm:text-xs"
                 >
@@ -488,6 +725,7 @@ export function SqlWorkspacePage() {
                 <Select
                   id="sql-schema-select"
                   value={selectedSchema}
+                  disabled={hasOpenTx}
                   onChange={(e) => updateTab(activeTab.id, { schema: e.target.value })}
                   className="h-9 sm:min-w-44 text-base sm:text-xs"
                 >
@@ -502,43 +740,163 @@ export function SqlWorkspacePage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={isRunning}
-                onClick={() => void executeStatement(activeTab.sql)}
-              >
-                <Play className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                Run query
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={isRunning}
-                onClick={handleRunSelection}
-              >
-                Run selection
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={!isRunning}
-                onClick={() => void handleCancelActive()}
-              >
-                <Square className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                Cancel
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={activeTab.explaining}
-                onClick={() => void handleExplain()}
-              >
-                <Sparkles className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                {activeTab.explaining ? "Explaining…" : "Explain"}
-              </Button>
+              {activeTab.writeMode ? (
+                <>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={writeBusy || txBusy}
+                    onClick={() => void handlePreviewWriteSQL(activeTab.sql)}
+                  >
+                    <Play className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                    {writeBusy ? "Previewing…" : "Preview write SQL"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={writeBusy || txBusy}
+                    onClick={handleRunSelection}
+                  >
+                    Preview selection
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={isRunning}
+                    onClick={() => void executeStatement(activeTab.sql)}
+                  >
+                    <Play className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                    Run query
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isRunning}
+                    onClick={handleRunSelection}
+                  >
+                    Run selection
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!isRunning}
+                    onClick={() => void handleCancelActive()}
+                  >
+                    <Square className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={activeTab.explaining}
+                    onClick={() => void handleExplain()}
+                  >
+                    <Sparkles className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                    {activeTab.explaining ? "Explaining…" : "Explain"}
+                  </Button>
+                </>
+              )}
             </div>
           </div>
+
+          {activeTab.writeMode && canWrite ? (
+            <section
+              aria-label="Write mode and pinned transaction controls"
+              className="rounded-lg border border-line bg-surface p-3 space-y-2.5"
+            >
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 space-y-0.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="warning">Write mode active</Badge>
+                    {selectedConn?.write_username ? (
+                      <span className="font-mono text-ink-secondary">
+                        Write user: <bdi>{selectedConn.write_username}</bdi>
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-ink-secondary">
+                    Statements run against the separate write pool after explicit preview confirmation. Multi-statement scripts are disabled.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {hasOpenTx ? (
+                    <>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={txBusy || writeBusy}
+                        onClick={() => void handleFinishTx(true)}
+                      >
+                        <Check className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        Commit transaction
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={txBusy || writeBusy}
+                        onClick={() => void handleFinishTx(false)}
+                      >
+                        <RotateCcw className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        Rollback transaction
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={txBusy || writeBusy}
+                      onClick={() => void handleBeginTx()}
+                    >
+                      {txBusy ? "Starting…" : "Begin transaction"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {activeTab.txSession ? (
+                <div
+                  role="status"
+                  className="rounded-md border border-line bg-subtle px-3 py-2 text-xs space-y-1"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      tone={
+                        activeTab.txSession.status === "open"
+                          ? "info"
+                          : activeTab.txSession.status === "committed"
+                            ? "success"
+                            : activeTab.txSession.status === "rolled_back"
+                              ? "neutral"
+                              : "warning"
+                      }
+                    >
+                      Transaction {activeTab.txSession.status.replace("_", " ")}
+                    </Badge>
+                    <span className="font-mono text-ink-secondary">
+                      ID <bdi>{activeTab.txSession.tx_id.slice(0, 8)}</bdi>
+                    </span>
+                    <span className="font-mono tabular-nums text-ink-secondary">
+                      Statements: {formatNumber(activeTab.txSession.statement_count)}
+                    </span>
+                    {activeTab.txSession.status === "open" ? (
+                      <span className="font-mono tabular-nums text-ink-muted">
+                        Idle timeout: {formatTime(new Date(activeTab.txSession.idle_expires_at))}
+                      </span>
+                    ) : null}
+                  </div>
+                  {activeTab.txSession.status === "open" ? (
+                    <p className="text-ink-secondary">
+                      {activeTab.txSession.ddl_implicit_commit_warning} Connection and schema selection are locked until you commit or roll back.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           <SqlCodeEditor
             ref={editorRef}
@@ -546,6 +904,10 @@ export function SqlWorkspacePage() {
             onChange={(val) => updateTab(activeTab.id, { sql: val })}
             onExecuteShortcut={() => {
               const sel = editorRef.current?.getSelectedText() ?? "";
+              if (activeTab.writeMode) {
+                void handlePreviewWriteSQL(sel || activeTab.sql);
+                return;
+              }
               void executeStatement(sel || activeTab.sql);
             }}
             completionData={completionData}
@@ -625,6 +987,54 @@ export function SqlWorkspacePage() {
             </div>
           ) : null}
 
+          {activeTab.writeMode && activeTab.lastWriteResult ? (
+            activeTab.lastWriteResult.status === "unknown" ? (
+              <div
+                role="alert"
+                className="rounded-lg border border-line bg-warning-bg p-3 text-xs text-warning-fg space-y-1.5"
+              >
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Write outcome unknown</span>
+                </div>
+                <p>
+                  {activeTab.lastWriteResult.error_message ||
+                    "The database connection timed out or dropped before returning confirmation."}
+                </p>
+                <p>
+                  Do not retry automatically. Inspect the target table or transaction status before running the statement again.
+                </p>
+              </div>
+            ) : (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="success">Write executed</Badge>
+                  <span className="font-mono text-ink">
+                    {activeTab.lastWriteResult.statement_type}
+                  </span>
+                  <span className="font-mono tabular-nums text-ink-secondary">
+                    {formatNumber(activeTab.lastWriteResult.affected_rows)} affected rows
+                    {activeTab.lastWriteResult.last_insert_id !== undefined
+                      ? ` · Last ID ${activeTab.lastWriteResult.last_insert_id}`
+                      : ""}{" "}
+                    · {activeTab.lastWriteResult.duration_ms} ms
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="neutral" className="font-mono">
+                    tx: {activeTab.lastWriteResult.tx_state}
+                  </Badge>
+                  {activeTab.lastWriteResult.implicit_commit_possible ? (
+                    <span className="text-ink-muted">Implicit commit may have occurred</span>
+                  ) : null}
+                </div>
+              </div>
+            )
+          ) : null}
+
           {activeTab.error ? (
             <ErrorState title="SQL query error" description={activeTab.error} />
           ) : null}
@@ -657,6 +1067,75 @@ export function SqlWorkspacePage() {
           ) : null}
         </div>
       )}
+
+      <ModalDialog
+        open={writePreview !== null}
+        onClose={() => {
+          if (!writeBusy) {
+            setWritePreview(null);
+          }
+        }}
+        title="Confirm write SQL statement"
+        description="Review the target database, statement classification, and safety warnings before executing."
+        size="lg"
+      >
+        {writePreview ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Badge tone={writePreview.is_ddl || writePreview.missing_where_warning ? "warning" : "info"}>
+                {writePreview.statement_type}
+              </Badge>
+              <span className="text-ink-secondary">
+                Target: <strong className="font-medium text-ink"><bdi>{writePreview.target}</bdi></strong>
+              </span>
+              {writePendingTxId ? (
+                <Badge tone="info" className="font-mono">
+                  tx {writePendingTxId.slice(0, 8)}
+                </Badge>
+              ) : null}
+            </div>
+
+            {writePreview.warnings.length > 0 ? (
+              <div className="space-y-1.5">
+                {writePreview.warnings.map((warning, idx) => (
+                  <div
+                    key={idx}
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-line bg-warning-bg px-3 py-2 text-xs text-warning-fg"
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                    <span>{warning}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-ink-secondary">Statement preview</p>
+              <pre className="max-h-56 overflow-auto rounded-md border border-line bg-subtle p-3 font-mono text-xs text-ink whitespace-pre-wrap break-words">
+                {writePreview.sql_preview}
+              </pre>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                variant="secondary"
+                disabled={writeBusy}
+                onClick={() => setWritePreview(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={writePreview.missing_where_warning || writePreview.is_ddl ? "destructive" : "primary"}
+                disabled={writeBusy}
+                onClick={() => void handleConfirmWriteSQL()}
+              >
+                {writeBusy ? "Executing…" : "Execute write SQL"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </ModalDialog>
 
       <ModalDialog
         open={settingsOpen}

@@ -65,3 +65,7 @@ func DecryptSecret(masterKey []byte, aad string, ciphertext, nonce []byte) (stri
 func profileAAD(id, dialect, host string) string {
 	return id + "|" + dialect + "|" + host
 }
+
+func profileWriteAAD(id, dialect, host string) string {
+	return "v1|write|" + id + "|" + dialect + "|" + host
+}

@@ -11,6 +11,7 @@ import {
   Shield,
   ShieldAlert,
   Trash2,
+  Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { ModalDialog } from "@/components/ui/dialog";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state-panel";
 import { ConnectionFormDialog } from "@/features/connections/ConnectionFormDialog";
+import { ConnectionGrantsDialog } from "@/features/connections/ConnectionGrantsDialog";
 import {
   ApiClientError,
   checkConnection,
@@ -58,6 +60,7 @@ export function ConnectionsPage() {
 
   const [formOpen, setFormOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<ConnectionProfileView | null>(null);
+  const [grantsTarget, setGrantsTarget] = React.useState<ConnectionProfileView | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<ConnectionProfileView | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
@@ -78,18 +81,20 @@ export function ConnectionsPage() {
     }
   };
 
-  const handleTest = async (conn: ConnectionProfileView) => {
+  const handleTest = async (conn: ConnectionProfileView, mode: "read" | "write" = "read") => {
     setDiagnostics((prev) => ({
       ...prev,
       [conn.id]: { loading: true },
     }));
     try {
-      const result = await checkConnection(conn.id);
+      const result = await checkConnection(conn.id, mode);
       setDiagnostics((prev) => ({
         ...prev,
         [conn.id]: { loading: false, result },
       }));
-      announce(`Connection ${conn.name} verified (${result.dialect} ${result.version})`);
+      announce(
+        `Connection ${conn.name} (${mode}) verified (${result.dialect} ${result.version})`,
+      );
     } catch (err) {
       const msg =
         err instanceof ApiClientError
@@ -208,8 +213,8 @@ export function ConnectionsPage() {
             return (
               <Card key={conn.id}>
                 <CardHeader className="gap-3">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <CardTitle>
                           <bdi>{conn.name}</bdi>
@@ -222,10 +227,15 @@ export function ConnectionsPage() {
                             <Shield className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                             <span>Read-only</span>
                           </Badge>
+                        ) : conn.can_write ? (
+                          <Badge tone="warning">
+                            <ShieldAlert className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            <span>Write-enabled</span>
+                          </Badge>
                         ) : (
                           <Badge tone="warning">
                             <ShieldAlert className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                            <span>Write-capable</span>
+                            <span>{conn.write_username ? "Read-only for role" : "Write user unset"}</span>
                           </Badge>
                         )}
                         {conn.is_production ? (
@@ -246,10 +256,18 @@ export function ConnectionsPage() {
                         </span>
                         {" — "}
                         <span>TLS: {conn.tls_mode}</span>
+                        {!conn.read_only && conn.write_username ? (
+                          <>
+                            {" · Write identity: "}
+                            <span className="font-mono text-xs text-ink">
+                              <bdi>{conn.write_username}</bdi>
+                            </span>
+                          </>
+                        ) : null}
                       </CardDescription>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 lg:justify-end">
                       <Button
                         variant="secondary"
                         size="sm"
@@ -269,14 +287,35 @@ export function ConnectionsPage() {
                         variant="secondary"
                         size="sm"
                         disabled={Boolean(diag?.loading)}
-                        onClick={() => void handleTest(conn)}
+                        onClick={() => void handleTest(conn, "read")}
                       >
                         <Activity className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                         {diag?.loading ? "Testing…" : "Test connection"}
                       </Button>
 
+                      {isAdmin && conn.can_write ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={Boolean(diag?.loading)}
+                          onClick={() => void handleTest(conn, "write")}
+                        >
+                          <ShieldAlert className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                          Test write
+                        </Button>
+                      ) : null}
+
                       {isAdmin ? (
                         <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            aria-label={`Access grants for ${conn.name}`}
+                            onClick={() => setGrantsTarget(conn)}
+                          >
+                            <Users className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            Access grants
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
@@ -368,6 +407,12 @@ export function ConnectionsPage() {
         editing={editing}
         returnFocusTo={addBtnRef}
         onSave={handleSave}
+      />
+
+      <ConnectionGrantsDialog
+        connection={grantsTarget}
+        open={Boolean(grantsTarget)}
+        onClose={() => setGrantsTarget(null)}
       />
 
       <ModalDialog

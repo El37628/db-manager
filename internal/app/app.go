@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/db-manager/db-manager/internal/audit"
 	"github.com/db-manager/db-manager/internal/auth"
@@ -16,6 +17,7 @@ import (
 	"github.com/db-manager/db-manager/internal/config"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/httpapi"
+	"github.com/db-manager/db-manager/internal/mutate"
 	"github.com/db-manager/db-manager/internal/policy"
 	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
@@ -33,6 +35,7 @@ type App struct {
 	poolReg   *connections.PoolRegistry
 	schemaSvc *schema.Service
 	querySvc  *query.Service
+	mutateSvc *mutate.Service
 	auditRec  *audit.Recorder
 	server    *http.Server
 
@@ -128,6 +131,21 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		AttachTTL:           cfg.QueryAttachTTL,
 		AllowServerKill:     cfg.QueryAllowServerKill,
 	})
+	mutateSvc, err := mutate.NewService(connSvc, poolReg, schemaSvc, auditRec, cfg.MasterKey, mutate.ServiceConfig{
+		MaxSQLBytes:        cfg.QueryMaxSQLBytes,
+		WriteTimeout:       30 * time.Second,
+		TxMaxActiveGlobal:  cfg.TxMaxActiveGlobal,
+		TxMaxActivePerUser: cfg.TxMaxActivePerUser,
+		TxIdleTimeout:      cfg.TxIdleTimeout,
+		TxMaxLifetime:      cfg.TxMaxLifetime,
+		ConfirmTokenTTL:    cfg.ConfirmTokenTTL,
+	})
+	if err != nil {
+		querySvc.Close()
+		poolReg.CloseAll()
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize mutate service: %w", err)
+	}
 	rateLimiter := auth.NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, nil)
 	cookiePolicy := httpapi.CookiePolicy{
 		Secure:     cfg.SecureCookies,
@@ -148,11 +166,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		SchemaService:      schemaSvc,
 		BrowseService:      browseSvc,
 		QueryService:       querySvc,
+		MutateService:      mutateSvc,
 		AuditRecorder:      auditRec,
 		CookiePolicy:       cookiePolicy,
 		RateLimiter:        rateLimiter,
 	})
 	if err != nil {
+		mutateSvc.Close()
 		querySvc.Close()
 		poolReg.CloseAll()
 		_ = store.Close()
@@ -178,6 +198,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		poolReg:   poolReg,
 		schemaSvc: schemaSvc,
 		querySvc:  querySvc,
+		mutateSvc: mutateSvc,
 		auditRec:  auditRec,
 		server:    srv,
 	}, nil
@@ -257,6 +278,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 			if err := a.server.Shutdown(ctx); err != nil {
 				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown http server: %w", err))
 			}
+		}
+		if a.mutateSvc != nil {
+			a.mutateSvc.Close()
 		}
 		if a.querySvc != nil {
 			a.querySvc.Close()

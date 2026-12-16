@@ -14,19 +14,19 @@ import (
 )
 
 const (
-	DefaultListenAddr           = "127.0.0.1:8080"
-	DefaultDataDir              = "./data"
-	DefaultLogLevel             = "info"
-	DefaultLogFormat            = "json"
-	DefaultMaxBodyBytes         = int64(1 << 20) // 1 MiB
-	MinMaxBodyBytes             = int64(1024)
-	MaxAllowedBodyBytes         = int64(10 << 20) // 10 MiB
-	DefaultShutdownTimeout      = 15 * time.Second
-	DefaultReadHeaderTimeout    = 10 * time.Second
-	DefaultReadTimeout          = 30 * time.Second
-	DefaultWriteTimeout         = 60 * time.Second
-	DefaultIdleTimeout          = 120 * time.Second
-	DefaultVersion                  = "0.4.0-dev"
+	DefaultListenAddr               = "127.0.0.1:8080"
+	DefaultDataDir                  = "./data"
+	DefaultLogLevel                 = "info"
+	DefaultLogFormat                = "json"
+	DefaultMaxBodyBytes             = int64(1 << 20) // 1 MiB
+	MinMaxBodyBytes                 = int64(1024)
+	MaxAllowedBodyBytes             = int64(10 << 20) // 10 MiB
+	DefaultShutdownTimeout          = 15 * time.Second
+	DefaultReadHeaderTimeout        = 10 * time.Second
+	DefaultReadTimeout              = 30 * time.Second
+	DefaultWriteTimeout             = 60 * time.Second
+	DefaultIdleTimeout              = 120 * time.Second
+	DefaultVersion                  = "0.5.0-dev"
 	DefaultSessionTTL               = 12 * time.Hour
 	DefaultSessionIdleTTL           = 2 * time.Hour
 	DefaultPoolMaxOpen              = 4
@@ -58,37 +58,42 @@ const (
 	DefaultQueryMaxQueued           = 32
 	DefaultQueryAttachTTL           = 30 * time.Second
 	DefaultQueryAllowServerKill     = true
+	DefaultTxMaxActiveGlobal        = 8
+	DefaultTxMaxActivePerUser       = 2
+	DefaultTxIdleTimeout            = 2 * time.Minute
+	DefaultTxMaxLifetime            = 5 * time.Minute
+	DefaultConfirmTokenTTL          = 5 * time.Minute
 )
 
 // Config holds validated runtime configuration for the DB Manager server.
 type Config struct {
-	ListenAddr            string
-	DataDir               string
-	LogLevel              string
-	LogFormat             string
-	PublicURL             string
-	MaxBodyBytes          int64
-	ShutdownTimeout       time.Duration
-	ReadHeaderTimeout     time.Duration
-	ReadTimeout           time.Duration
-	WriteTimeout          time.Duration
-	IdleTimeout           time.Duration
-	TrustedProxies        []string
-	AllowedOrigin         string
-	Version               string
-	BootstrapSecret       string
-	MasterKey             []byte
-	SecureCookies         bool
-	SessionTTL            time.Duration
-	SessionIdleTTL        time.Duration
-	AllowedDBHosts        []string
-	AllowedDBCIDRs        []string
-	AllowLoopbackDB       bool
-	AllowedDBPorts        []int
-	PoolMaxOpenPerProfile int
-	PoolMaxGlobal         int
-	PoolIdleTTL           time.Duration
-	SchemaCacheTTL        time.Duration
+	ListenAddr               string
+	DataDir                  string
+	LogLevel                 string
+	LogFormat                string
+	PublicURL                string
+	MaxBodyBytes             int64
+	ShutdownTimeout          time.Duration
+	ReadHeaderTimeout        time.Duration
+	ReadTimeout              time.Duration
+	WriteTimeout             time.Duration
+	IdleTimeout              time.Duration
+	TrustedProxies           []string
+	AllowedOrigin            string
+	Version                  string
+	BootstrapSecret          string
+	MasterKey                []byte
+	SecureCookies            bool
+	SessionTTL               time.Duration
+	SessionIdleTTL           time.Duration
+	AllowedDBHosts           []string
+	AllowedDBCIDRs           []string
+	AllowLoopbackDB          bool
+	AllowedDBPorts           []int
+	PoolMaxOpenPerProfile    int
+	PoolMaxGlobal            int
+	PoolIdleTTL              time.Duration
+	SchemaCacheTTL           time.Duration
 	RateLimitRPS             float64
 	RateLimitBurst           int
 	LoginMaxFailures         int
@@ -112,6 +117,11 @@ type Config struct {
 	QueryMaxQueued           int
 	QueryAttachTTL           time.Duration
 	QueryAllowServerKill     bool
+	TxMaxActiveGlobal        int
+	TxMaxActivePerUser       int
+	TxIdleTimeout            time.Duration
+	TxMaxLifetime            time.Duration
+	ConfirmTokenTTL          time.Duration
 }
 
 // LoadFromEnv reads configuration from environment variables with safe defaults.
@@ -122,25 +132,25 @@ func LoadFromEnv() (Config, error) {
 // LoadFromLookup reads and validates configuration from an explicit key-lookup function.
 func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
-		ListenAddr:            DefaultListenAddr,
-		DataDir:               DefaultDataDir,
-		LogLevel:              DefaultLogLevel,
-		LogFormat:             DefaultLogFormat,
-		MaxBodyBytes:          DefaultMaxBodyBytes,
-		ShutdownTimeout:       DefaultShutdownTimeout,
-		ReadHeaderTimeout:     DefaultReadHeaderTimeout,
-		ReadTimeout:           DefaultReadTimeout,
-		WriteTimeout:          DefaultWriteTimeout,
-		IdleTimeout:           DefaultIdleTimeout,
-		Version:               DefaultVersion,
-		SecureCookies:         true,
-		SessionTTL:            DefaultSessionTTL,
-		SessionIdleTTL:        DefaultSessionIdleTTL,
-		AllowedDBPorts:        []int{3306, 3307},
-		PoolMaxOpenPerProfile: DefaultPoolMaxOpen,
-		PoolMaxGlobal:         DefaultPoolMaxGlobal,
-		PoolIdleTTL:           DefaultPoolIdleTTL,
-		SchemaCacheTTL:        DefaultSchemaCacheTTL,
+		ListenAddr:               DefaultListenAddr,
+		DataDir:                  DefaultDataDir,
+		LogLevel:                 DefaultLogLevel,
+		LogFormat:                DefaultLogFormat,
+		MaxBodyBytes:             DefaultMaxBodyBytes,
+		ShutdownTimeout:          DefaultShutdownTimeout,
+		ReadHeaderTimeout:        DefaultReadHeaderTimeout,
+		ReadTimeout:              DefaultReadTimeout,
+		WriteTimeout:             DefaultWriteTimeout,
+		IdleTimeout:              DefaultIdleTimeout,
+		Version:                  DefaultVersion,
+		SecureCookies:            true,
+		SessionTTL:               DefaultSessionTTL,
+		SessionIdleTTL:           DefaultSessionIdleTTL,
+		AllowedDBPorts:           []int{3306, 3307},
+		PoolMaxOpenPerProfile:    DefaultPoolMaxOpen,
+		PoolMaxGlobal:            DefaultPoolMaxGlobal,
+		PoolIdleTTL:              DefaultPoolIdleTTL,
+		SchemaCacheTTL:           DefaultSchemaCacheTTL,
 		RateLimitRPS:             DefaultRateLimitRPS,
 		RateLimitBurst:           DefaultRateLimitBurst,
 		LoginMaxFailures:         DefaultLoginMaxFailures,
@@ -164,6 +174,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		QueryMaxQueued:           DefaultQueryMaxQueued,
 		QueryAttachTTL:           DefaultQueryAttachTTL,
 		QueryAllowServerKill:     DefaultQueryAllowServerKill,
+		TxMaxActiveGlobal:        DefaultTxMaxActiveGlobal,
+		TxMaxActivePerUser:       DefaultTxMaxActivePerUser,
+		TxIdleTimeout:            DefaultTxIdleTimeout,
+		TxMaxLifetime:            DefaultTxMaxLifetime,
+		ConfirmTokenTTL:          DefaultConfirmTokenTTL,
 	}
 
 	if v, ok := lookup("APP_LISTEN_ADDR"); ok && strings.TrimSpace(v) != "" {
@@ -537,6 +552,21 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			return Config{}, fmt.Errorf("invalid APP_QUERY_ALLOW_SERVER_KILL: %w", parseErr)
 		}
 		cfg.QueryAllowServerKill = b
+	}
+	if cfg.TxMaxActiveGlobal, err = parseIntRange(lookup, "APP_TX_MAX_ACTIVE_GLOBAL", cfg.TxMaxActiveGlobal, 1, 64); err != nil {
+		return Config{}, err
+	}
+	if cfg.TxMaxActivePerUser, err = parseIntRange(lookup, "APP_TX_MAX_ACTIVE_PER_USER", cfg.TxMaxActivePerUser, 1, 16); err != nil {
+		return Config{}, err
+	}
+	if cfg.TxIdleTimeout, err = parseDurationRange(lookup, "APP_TX_IDLE_TIMEOUT", cfg.TxIdleTimeout, 5*time.Second, 30*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if cfg.TxMaxLifetime, err = parseDurationRange(lookup, "APP_TX_MAX_LIFETIME", cfg.TxMaxLifetime, 10*time.Second, 60*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if cfg.ConfirmTokenTTL, err = parseDurationRange(lookup, "APP_MUTATE_CONFIRM_TTL", cfg.ConfirmTokenTTL, 10*time.Second, 30*time.Minute); err != nil {
+		return Config{}, err
 	}
 
 	return cfg, nil

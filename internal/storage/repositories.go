@@ -273,16 +273,22 @@ func (r *Repository) CreateConnectionProfile(ctx context.Context, p ConnectionPr
 	const q = `
 INSERT INTO connection_profiles (
 	id, name, dialect, host, port, default_database, tls_mode, ssl_ca_path,
-	username, encrypted_secret, secret_nonce, key_version, read_only, is_production,
-	created_by, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	username, encrypted_secret, secret_nonce, key_version,
+	write_username, write_encrypted_secret, write_secret_nonce, write_key_version,
+	read_only, is_production, created_by, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	var createdBy any
 	if p.CreatedBy != "" {
 		createdBy = p.CreatedBy
 	}
+	wKeyVer := p.WriteKeyVersion
+	if wKeyVer == 0 {
+		wKeyVer = 1
+	}
 	_, err := r.db.ExecContext(ctx, q,
 		p.ID, p.Name, p.Dialect, p.Host, p.Port, p.DefaultDatabase, p.TLSMode, p.SSLCA,
 		p.Username, p.EncryptedSecret, p.SecretNonce, p.KeyVersion,
+		p.WriteUsername, p.WriteEncryptedSecret, p.WriteSecretNonce, wKeyVer,
 		boolToInt(p.ReadOnly), boolToInt(p.IsProduction),
 		createdBy, formatTS(p.CreatedAt), formatTS(p.UpdatedAt),
 	)
@@ -299,7 +305,9 @@ func scanConnectionProfile(scanner interface{ Scan(...any) error }) (ConnectionP
 	var createdRaw, updatedRaw string
 	if err := scanner.Scan(
 		&p.ID, &p.Name, &p.Dialect, &p.Host, &p.Port, &p.DefaultDatabase, &p.TLSMode, &p.SSLCA,
-		&p.Username, &p.EncryptedSecret, &p.SecretNonce, &p.KeyVersion, &readOnly, &isProd,
+		&p.Username, &p.EncryptedSecret, &p.SecretNonce, &p.KeyVersion,
+		&p.WriteUsername, &p.WriteEncryptedSecret, &p.WriteSecretNonce, &p.WriteKeyVersion,
+		&readOnly, &isProd,
 		&createdBy, &createdRaw, &updatedRaw,
 	); err != nil {
 		return ConnectionProfile{}, err
@@ -323,7 +331,9 @@ func scanConnectionProfile(scanner interface{ Scan(...any) error }) (ConnectionP
 func (r *Repository) GetConnectionProfile(ctx context.Context, id string) (ConnectionProfile, error) {
 	const q = `
 SELECT id, name, dialect, host, port, default_database, tls_mode, ssl_ca_path,
-	username, encrypted_secret, secret_nonce, key_version, read_only, is_production,
+	username, encrypted_secret, secret_nonce, key_version,
+	write_username, write_encrypted_secret, write_secret_nonce, write_key_version,
+	read_only, is_production,
 	created_by, created_at, updated_at
 FROM connection_profiles WHERE id = ?`
 	p, err := scanConnectionProfile(r.db.QueryRowContext(ctx, q, id))
@@ -340,7 +350,9 @@ FROM connection_profiles WHERE id = ?`
 func (r *Repository) ListConnectionProfiles(ctx context.Context) ([]ConnectionProfile, error) {
 	const q = `
 SELECT id, name, dialect, host, port, default_database, tls_mode, ssl_ca_path,
-	username, encrypted_secret, secret_nonce, key_version, read_only, is_production,
+	username, encrypted_secret, secret_nonce, key_version,
+	write_username, write_encrypted_secret, write_secret_nonce, write_key_version,
+	read_only, is_production,
 	created_by, created_at, updated_at
 FROM connection_profiles ORDER BY name ASC`
 	rows, err := r.db.QueryContext(ctx, q)
@@ -367,7 +379,9 @@ FROM connection_profiles ORDER BY name ASC`
 func (r *Repository) ListConnectionProfilesForUser(ctx context.Context, userID string) ([]ConnectionProfile, error) {
 	const q = `
 SELECT cp.id, cp.name, cp.dialect, cp.host, cp.port, cp.default_database, cp.tls_mode, cp.ssl_ca_path,
-	cp.username, cp.encrypted_secret, cp.secret_nonce, cp.key_version, cp.read_only, cp.is_production,
+	cp.username, cp.encrypted_secret, cp.secret_nonce, cp.key_version,
+	cp.write_username, cp.write_encrypted_secret, cp.write_secret_nonce, cp.write_key_version,
+	cp.read_only, cp.is_production,
 	cp.created_by, cp.created_at, cp.updated_at
 FROM connection_profiles cp
 INNER JOIN connection_grants cg ON cg.connection_id = cp.id
@@ -398,12 +412,19 @@ func (r *Repository) UpdateConnectionProfile(ctx context.Context, p ConnectionPr
 	const q = `
 UPDATE connection_profiles
 SET name = ?, dialect = ?, host = ?, port = ?, default_database = ?, tls_mode = ?, ssl_ca_path = ?,
-	username = ?, encrypted_secret = ?, secret_nonce = ?, key_version = ?, read_only = ?, is_production = ?,
+	username = ?, encrypted_secret = ?, secret_nonce = ?, key_version = ?,
+	write_username = ?, write_encrypted_secret = ?, write_secret_nonce = ?, write_key_version = ?,
+	read_only = ?, is_production = ?,
 	updated_at = ?
 WHERE id = ?`
+	wKeyVer := p.WriteKeyVersion
+	if wKeyVer == 0 {
+		wKeyVer = 1
+	}
 	res, err := r.db.ExecContext(ctx, q,
 		p.Name, p.Dialect, p.Host, p.Port, p.DefaultDatabase, p.TLSMode, p.SSLCA,
 		p.Username, p.EncryptedSecret, p.SecretNonce, p.KeyVersion,
+		p.WriteUsername, p.WriteEncryptedSecret, p.WriteSecretNonce, wKeyVer,
 		boolToInt(p.ReadOnly), boolToInt(p.IsProduction), formatTS(p.UpdatedAt), p.ID,
 	)
 	if err != nil {

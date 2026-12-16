@@ -6,6 +6,8 @@ import type {
   QueryExecutionStatus,
   SqlColumnMeta,
   SqlExplainResponse,
+  TxSessionSnapshot,
+  WriteSQLExecuteResponse,
 } from "@/lib/api/client";
 
 export interface SqlHistoryItem {
@@ -42,6 +44,9 @@ export interface SqlQueryTabState {
   explain: SqlExplainResponse | null;
   explainError: string;
   explaining: boolean;
+  writeMode: boolean;
+  txSession: TxSessionSnapshot | null;
+  lastWriteResult: WriteSQLExecuteResponse | null;
 }
 
 interface SqlPreferences {
@@ -90,6 +95,9 @@ function makeInitialTab(index: number, sql = "SELECT 1 AS ping;"): SqlQueryTabSt
     explain: null,
     explainError: "",
     explaining: false,
+    writeMode: false,
+    txSession: null,
+    lastWriteResult: null,
   };
 }
 
