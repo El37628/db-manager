@@ -26,18 +26,18 @@ const (
 	DefaultReadTimeout          = 30 * time.Second
 	DefaultWriteTimeout         = 60 * time.Second
 	DefaultIdleTimeout          = 120 * time.Second
-	DefaultVersion              = "0.3.0-dev"
-	DefaultSessionTTL           = 12 * time.Hour
-	DefaultSessionIdleTTL       = 2 * time.Hour
-	DefaultPoolMaxOpen          = 4
-	MaxAllowedPoolMaxOpen       = 16
-	DefaultPoolMaxGlobal        = 32
-	MaxAllowedPoolMaxGlobal     = 128
-	DefaultPoolIdleTTL          = 5 * time.Minute
-	DefaultSchemaCacheTTL       = 60 * time.Second
-	DefaultRateLimitRPS         = 20.0
-	DefaultRateLimitBurst       = 40
-	DefaultLoginMaxFailures     = 5
+	DefaultVersion                  = "0.4.0-dev"
+	DefaultSessionTTL               = 12 * time.Hour
+	DefaultSessionIdleTTL           = 2 * time.Hour
+	DefaultPoolMaxOpen              = 4
+	MaxAllowedPoolMaxOpen           = 16
+	DefaultPoolMaxGlobal            = 32
+	MaxAllowedPoolMaxGlobal         = 128
+	DefaultPoolIdleTTL              = 5 * time.Minute
+	DefaultSchemaCacheTTL           = 60 * time.Second
+	DefaultRateLimitRPS             = 20.0
+	DefaultRateLimitBurst           = 40
+	DefaultLoginMaxFailures         = 5
 	DefaultBrowseDefaultPageSize    = 100
 	DefaultBrowseMaxPageSize        = 1000
 	DefaultBrowseMaxPayloadBytes    = int64(4 << 20)
@@ -46,6 +46,18 @@ const (
 	DefaultBrowseMaxOffset          = int64(10000)
 	DefaultBrowseTimeout            = 10 * time.Second
 	DefaultBrowseCountTimeout       = 5 * time.Second
+	DefaultQueryTimeout             = 30 * time.Second
+	DefaultQueryMaxRows             = 10000
+	DefaultQueryMaxBytes            = int64(32 << 20)
+	DefaultQueryMaxColumns          = 256
+	DefaultQueryCellPreviewBytes    = 4096
+	DefaultQueryMaxSQLBytes         = 65536
+	DefaultQueryMaxActiveGlobal     = 16
+	DefaultQueryMaxActivePerProfile = 4
+	DefaultQueryMaxActivePerUser    = 2
+	DefaultQueryMaxQueued           = 32
+	DefaultQueryAttachTTL           = 30 * time.Second
+	DefaultQueryAllowServerKill     = true
 )
 
 // Config holds validated runtime configuration for the DB Manager server.
@@ -88,6 +100,18 @@ type Config struct {
 	BrowseMaxOffset          int64
 	BrowseTimeout            time.Duration
 	BrowseCountTimeout       time.Duration
+	QueryTimeout             time.Duration
+	QueryMaxRows             int
+	QueryMaxBytes            int64
+	QueryMaxColumns          int
+	QueryCellPreviewBytes    int
+	QueryMaxSQLBytes         int
+	QueryMaxActiveGlobal     int
+	QueryMaxActivePerProfile int
+	QueryMaxActivePerUser    int
+	QueryMaxQueued           int
+	QueryAttachTTL           time.Duration
+	QueryAllowServerKill     bool
 }
 
 // LoadFromEnv reads configuration from environment variables with safe defaults.
@@ -128,6 +152,18 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		BrowseMaxOffset:          DefaultBrowseMaxOffset,
 		BrowseTimeout:            DefaultBrowseTimeout,
 		BrowseCountTimeout:       DefaultBrowseCountTimeout,
+		QueryTimeout:             DefaultQueryTimeout,
+		QueryMaxRows:             DefaultQueryMaxRows,
+		QueryMaxBytes:            DefaultQueryMaxBytes,
+		QueryMaxColumns:          DefaultQueryMaxColumns,
+		QueryCellPreviewBytes:    DefaultQueryCellPreviewBytes,
+		QueryMaxSQLBytes:         DefaultQueryMaxSQLBytes,
+		QueryMaxActiveGlobal:     DefaultQueryMaxActiveGlobal,
+		QueryMaxActivePerProfile: DefaultQueryMaxActivePerProfile,
+		QueryMaxActivePerUser:    DefaultQueryMaxActivePerUser,
+		QueryMaxQueued:           DefaultQueryMaxQueued,
+		QueryAttachTTL:           DefaultQueryAttachTTL,
+		QueryAllowServerKill:     DefaultQueryAllowServerKill,
 	}
 
 	if v, ok := lookup("APP_LISTEN_ADDR"); ok && strings.TrimSpace(v) != "" {
@@ -461,7 +497,94 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, errors.New("APP_BROWSE_COUNT_TIMEOUT must be between 1s and 30s")
 	}
 
+	var err error
+	if cfg.QueryTimeout, err = parseDurationRange(lookup, "APP_QUERY_TIMEOUT", cfg.QueryTimeout, time.Second, 120*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxRows, err = parseIntRange(lookup, "APP_QUERY_MAX_ROWS", cfg.QueryMaxRows, 1, 50000); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxBytes, err = parseInt64Range(lookup, "APP_QUERY_MAX_BYTES", cfg.QueryMaxBytes, 65536, 67108864); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxColumns, err = parseIntRange(lookup, "APP_QUERY_MAX_COLUMNS", cfg.QueryMaxColumns, 1, 1024); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryCellPreviewBytes, err = parseIntRange(lookup, "APP_QUERY_CELL_PREVIEW_BYTES", cfg.QueryCellPreviewBytes, 256, 65536); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxSQLBytes, err = parseIntRange(lookup, "APP_QUERY_MAX_SQL_BYTES", cfg.QueryMaxSQLBytes, 1024, 262144); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxActiveGlobal, err = parseIntRange(lookup, "APP_QUERY_MAX_ACTIVE_GLOBAL", cfg.QueryMaxActiveGlobal, 1, 64); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxActivePerProfile, err = parseIntRange(lookup, "APP_QUERY_MAX_ACTIVE_PER_PROFILE", cfg.QueryMaxActivePerProfile, 1, 16); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxActivePerUser, err = parseIntRange(lookup, "APP_QUERY_MAX_ACTIVE_PER_USER", cfg.QueryMaxActivePerUser, 1, 8); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryMaxQueued, err = parseIntRange(lookup, "APP_QUERY_MAX_QUEUED", cfg.QueryMaxQueued, 0, 128); err != nil {
+		return Config{}, err
+	}
+	if cfg.QueryAttachTTL, err = parseDurationRange(lookup, "APP_QUERY_ATTACH_TTL", cfg.QueryAttachTTL, 5*time.Second, 120*time.Second); err != nil {
+		return Config{}, err
+	}
+	if v, ok := lookup("APP_QUERY_ALLOW_SERVER_KILL"); ok && strings.TrimSpace(v) != "" {
+		b, parseErr := strconv.ParseBool(strings.TrimSpace(v))
+		if parseErr != nil {
+			return Config{}, fmt.Errorf("invalid APP_QUERY_ALLOW_SERVER_KILL: %w", parseErr)
+		}
+		cfg.QueryAllowServerKill = b
+	}
+
 	return cfg, nil
+}
+
+func parseDurationRange(lookup func(string) (string, bool), key string, def, minVal, maxVal time.Duration) (time.Duration, error) {
+	val := def
+	if v, ok := lookup(key); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s: %w", key, err)
+		}
+		val = d
+	}
+	if val < minVal || val > maxVal {
+		return 0, fmt.Errorf("%s must be between %s and %s", key, minVal, maxVal)
+	}
+	return val, nil
+}
+
+func parseIntRange(lookup func(string) (string, bool), key string, def, minVal, maxVal int) (int, error) {
+	val := def
+	if v, ok := lookup(key); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s: %w", key, err)
+		}
+		val = n
+	}
+	if val < minVal || val > maxVal {
+		return 0, fmt.Errorf("%s must be between %d and %d", key, minVal, maxVal)
+	}
+	return val, nil
+}
+
+func parseInt64Range(lookup func(string) (string, bool), key string, def, minVal, maxVal int64) (int64, error) {
+	val := def
+	if v, ok := lookup(key); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s: %w", key, err)
+		}
+		val = n
+	}
+	if val < minVal || val > maxVal {
+		return 0, fmt.Errorf("%s must be between %d and %d", key, minVal, maxVal)
+	}
+	return val, nil
 }
 
 func loadSecretValue(lookup func(string) (string, bool), fileKey, envKey string) (string, error) {

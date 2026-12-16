@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: DB Manager API
-  version: 0.3.0
+  version: 0.4.0
   description: >
     Self-hosted MySQL/MariaDB administration API.
-    Phase 3 adds bounded keyset/offset table browsing, lossless projection,
-    lazy full-cell reads, and opt-in count queries alongside Phase 2 auth and discovery.
-    Raw SQL execution, row writes, and background jobs remain disabled until Phases 4–6.
+    Phase 4 adds bounded single-statement read-only SQL execution with
+    admission budgets, NDJSON streaming, scoped cancellation/KILL QUERY,
+    and plain EXPLAIN inspection alongside Phases 1–3.
+    Row writes, schema mutations, and background jobs remain disabled until Phases 5–6.
 servers:
   - url: /api/v1
     description: Same-origin API prefix
@@ -309,6 +310,97 @@ paths:
       responses:
         "200":
           description: Estimated or exact count result
+  /connections/{id}/queries:
+    post:
+      summary: Reserve bounded capacity for a single read-only SQL statement
+      operationId: createSqlQuery
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryCreateRequest"
+      responses:
+        "201":
+          description: Query execution capacity reserved
+        "400":
+          description: Invalid SQL request
+        "403":
+          description: Write or locking SQL disallowed in read-only mode
+        "422":
+          description: Unsupported or multi-statement SQL rejected
+        "429":
+          description: Active query or queue budget saturated
+  /connections/{id}/explain:
+    post:
+      summary: Run plain advisory EXPLAIN for a SELECT or WITH ... SELECT statement
+      operationId: explainSqlQuery
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryExplainRequest"
+      responses:
+        "200":
+          description: Optimizer EXPLAIN plan rows and advisory warnings
+  /queries/{id}/stream:
+    get:
+      summary: Attach single consumer and stream bounded NDJSON results (meta, rows, terminal)
+      operationId: streamSqlQuery
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: NDJSON stream of metadata, batched rows, and terminal event
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+        "409":
+          description: Query stream was already attached
+  /queries/{id}:
+    get:
+      summary: Read query execution metadata and counters without SQL text or rows
+      operationId: getSqlQueryStatus
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Query status snapshot
+  /queries/{id}/cancel:
+    post:
+      summary: Cancel a queued or running query and attempt scoped server KILL QUERY
+      operationId: cancelSqlQuery
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cancellation acknowledgement and remote kill outcome
   /connections/{id}/grants:
     get:
       summary: List user grants for connection (admin-only)
@@ -401,10 +493,10 @@ components:
           enum: [ok]
         phase:
           type: integer
-          example: 3
+          example: 4
         version:
           type: string
-          example: 0.3.0-dev
+          example: 0.4.0-dev
     BrowsePageRequest:
       type: object
       required: [schema, table]
@@ -481,6 +573,30 @@ components:
           type: array
           items:
             type: object
+    QueryCreateRequest:
+      type: object
+      required: [sql]
+      properties:
+        sql:
+          type: string
+        schema:
+          type: string
+        max_rows:
+          type: integer
+          minimum: 1
+          maximum: 50000
+        timeout_ms:
+          type: integer
+          minimum: 1000
+          maximum: 120000
+    QueryExplainRequest:
+      type: object
+      required: [sql]
+      properties:
+        sql:
+          type: string
+        schema:
+          type: string
     ReadinessResponse:
       type: object
       required: [status, storage]

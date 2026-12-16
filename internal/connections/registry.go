@@ -17,7 +17,8 @@ import (
 type PoolMode string
 
 const (
-	PoolModeRead PoolMode = "read"
+	PoolModeRead      PoolMode = "read"
+	PoolModeQueryRead PoolMode = "query_read"
 )
 
 var ErrPoolCapacityReached = errors.New("global connection pool capacity reached")
@@ -144,15 +145,24 @@ func (r *PoolRegistry) GetOrOpen(ctx context.Context, actor storage.User, connec
 		}
 	}
 
+	readTimeout := 10 * time.Second
+	writeTimeout := 10 * time.Second
+	if mode == PoolModeQueryRead {
+		readTimeout = 130 * time.Second
+		writeTimeout = 30 * time.Second
+	}
+
 	db, err := mysql.OpenDB(mysql.OpenConfig{
-		Host:      target.Profile.Host,
-		Port:      target.Profile.Port,
-		Username:  target.Profile.Username,
-		Password:  target.Password,
-		Database:  target.Profile.DefaultDatabase,
-		TLSMode:   target.Profile.TLSMode,
-		SSLCAAbs:  target.SSLCAAbs,
-		NetPolicy: r.netPolicy,
+		Host:         target.Profile.Host,
+		Port:         target.Profile.Port,
+		Username:     target.Profile.Username,
+		Password:     target.Password,
+		Database:     target.Profile.DefaultDatabase,
+		TLSMode:      target.Profile.TLSMode,
+		SSLCAAbs:     target.SSLCAAbs,
+		NetPolicy:    r.netPolicy,
+		ReadTimeout:  readTimeout,
+		WriteTimeout: writeTimeout,
 	})
 	if err != nil {
 		return nil, DialTarget{}, err

@@ -540,3 +540,193 @@ export function countTableRows(
     },
   );
 }
+
+export type QueryExecutionStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "truncated"
+  | "failed"
+  | "cancelled"
+  | "unknown";
+
+export type QueryCancelState =
+  | "none"
+  | "cancel_requested"
+  | "local_stopped"
+  | "server_confirmed"
+  | "unknown_outcome";
+
+export interface AppliedQueryLimits {
+  max_rows: number;
+  max_bytes: number;
+  max_columns: number;
+  cell_preview_bytes: number;
+  timeout_ms: number;
+}
+
+export interface SqlQueryCreateRequest {
+  sql: string;
+  schema?: string;
+  max_rows?: number;
+  timeout_ms?: number;
+}
+
+export interface SqlQueryCreateResponse {
+  query_id: string;
+  status: QueryExecutionStatus;
+  statement_type: string;
+  can_explain: boolean;
+  limits: AppliedQueryLimits;
+  expires_at: string;
+}
+
+export interface SqlQuerySnapshot {
+  query_id: string;
+  connection_id: string;
+  database_name: string;
+  statement_type: string;
+  status: QueryExecutionStatus;
+  cancel_state: QueryCancelState;
+  limits: AppliedQueryLimits;
+  rows_returned: number;
+  bytes_sent: number;
+  truncated: boolean;
+  truncation_reason?: string;
+  error_code?: string;
+  error_message?: string;
+  server_ownership_verified: boolean;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  duration_ms: number;
+}
+
+export interface SqlCancelResponse {
+  query_id: string;
+  status: QueryExecutionStatus;
+  cancel_state: QueryCancelState;
+  local_stopped: boolean;
+  server_kill_attempted: boolean;
+  server_kill_confirmed: boolean;
+  message: string;
+}
+
+export interface SqlExplainRequest {
+  sql: string;
+  schema?: string;
+}
+
+export interface SqlExplainPlanRow {
+  id: string;
+  select_type: string;
+  table: string;
+  partitions?: string;
+  type: string;
+  possible_keys: string;
+  key: string;
+  key_len: string;
+  ref: string;
+  rows: number;
+  filtered: string;
+  extra: string;
+}
+
+export interface SqlExplainResponse {
+  dialect: "mysql" | "mariadb";
+  version: string;
+  rows: SqlExplainPlanRow[];
+  warnings: string[];
+  estimated_rows_max: number;
+  duration_ms: number;
+}
+
+export interface SqlColumnMeta {
+  ordinal: number;
+  name: string;
+  database_type: string;
+  is_binary: boolean;
+  is_numeric: boolean;
+  nullable: boolean;
+}
+
+export interface SqlStreamMetaEvent {
+  type: "meta";
+  query_id: string;
+  statement_type: string;
+  columns: SqlColumnMeta[];
+  limits: AppliedQueryLimits;
+}
+
+export interface SqlStreamRowsEvent {
+  type: "rows";
+  rows: CellPayload[][];
+  rows_so_far: number;
+  bytes_so_far: number;
+}
+
+export interface SqlStreamTerminalEvent {
+  type: "terminal";
+  status: QueryExecutionStatus;
+  cancel_state: QueryCancelState;
+  rows_returned: number;
+  bytes_sent: number;
+  truncated: boolean;
+  truncation_reason?: string;
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
+  server_ownership_verified: boolean;
+}
+
+export function createSqlQuery(
+  connectionId: string,
+  payload: SqlQueryCreateRequest,
+  signal?: AbortSignal,
+): Promise<SqlQueryCreateResponse> {
+  return requestJSON<SqlQueryCreateResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/queries`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function getSqlQueryStatus(
+  queryId: string,
+  signal?: AbortSignal,
+): Promise<SqlQuerySnapshot> {
+  return requestJSON<SqlQuerySnapshot>(`/api/v1/queries/${encodeURIComponent(queryId)}`, {
+    signal,
+  });
+}
+
+export function cancelSqlQuery(
+  queryId: string,
+  signal?: AbortSignal,
+): Promise<SqlCancelResponse> {
+  return requestJSON<SqlCancelResponse>(
+    `/api/v1/queries/${encodeURIComponent(queryId)}/cancel`,
+    {
+      method: "POST",
+      signal,
+    },
+  );
+}
+
+export function explainSqlQuery(
+  connectionId: string,
+  payload: SqlExplainRequest,
+  signal?: AbortSignal,
+): Promise<SqlExplainResponse> {
+  return requestJSON<SqlExplainResponse>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/explain`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}

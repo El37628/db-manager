@@ -934,7 +934,8 @@ func scanProjectionRow(rows *sql.Rows, cols []projectedCol, maxPreviewBytes int)
 
 		var rawCopy sql.RawBytes
 		if raw != nil {
-			rawCopy = append(sql.RawBytes(nil), raw...)
+			rawCopy = make(sql.RawBytes, len(raw))
+			copy(rawCopy, raw)
 		}
 		allRaw[i] = rawCopy
 
@@ -942,48 +943,56 @@ func scanProjectionRow(rows *sql.Rows, cols []projectedCol, maxPreviewBytes int)
 			continue
 		}
 
-		if raw == nil {
-			visibleCells = append(visibleCells, CellPayload{
-				IsNull:     true,
-				IsBinary:   pc.isBinary,
-				ByteLength: 0,
-			})
-			rowBytes += 24
-			continue
-		}
-
-		if pc.isBinary {
-			truncated := octLen > int64(maxPreviewBytes) || len(rawCopy) > maxPreviewBytes
-			slice := rawCopy
-			if len(slice) > maxPreviewBytes {
-				slice = slice[:maxPreviewBytes]
-				truncated = true
-			}
-			b64 := base64.StdEncoding.EncodeToString(slice)
-			visibleCells = append(visibleCells, CellPayload{
-				IsNull:       false,
-				IsBinary:     true,
-				Truncated:    truncated,
-				BinaryBase64: b64,
-				ByteLength:   octLen,
-			})
-			rowBytes += int64(len(b64)) + 32
-			continue
-		}
-
-		truncated := octLen > int64(maxPreviewBytes) || len(rawCopy) > maxPreviewBytes
-		text := truncateUTF8ToBytes(string(rawCopy), maxPreviewBytes, &truncated)
-		visibleCells = append(visibleCells, CellPayload{
-			IsNull:     false,
-			IsBinary:   false,
-			Truncated:  truncated,
-			Text:       text,
-			ByteLength: octLen,
-		})
-		rowBytes += int64(len(text)) + 32
+		cell, cellBytes := FormatRawCell(rawCopy, pc.isBinary, octLen, maxPreviewBytes, false)
+		visibleCells = append(visibleCells, cell)
+		rowBytes += cellBytes
 	}
 
 	return visibleCells, allRaw, rowBytes, nil
+}
+
+// FormatRawCell builds a lossless or safely truncated CellPayload plus estimated wire byte size.
+func FormatRawCell(raw []byte, isBinary bool, declaredOctetLen int64, maxPreviewBytes int, binaryOnInvalidUTF8 bool) (CellPayload, int64) {
+	if raw == nil {
+		return CellPayload{
+			IsNull:     true,
+			IsBinary:   isBinary,
+			ByteLength: 0,
+		}, 24
+	}
+	octLen := declaredOctetLen
+	if octLen <= 0 && len(raw) > 0 {
+		octLen = int64(len(raw))
+	}
+	if !isBinary && binaryOnInvalidUTF8 && !utf8.Valid(raw) {
+		isBinary = true
+	}
+	if isBinary {
+		truncated := octLen > int64(maxPreviewBytes) || len(raw) > maxPreviewBytes
+		slice := raw
+		if len(slice) > maxPreviewBytes {
+			slice = slice[:maxPreviewBytes]
+			truncated = true
+		}
+		b64 := base64.StdEncoding.EncodeToString(slice)
+		return CellPayload{
+			IsNull:       false,
+			IsBinary:     true,
+			Truncated:    truncated,
+			BinaryBase64: b64,
+			ByteLength:   octLen,
+		}, int64(len(b64)) + 32
+	}
+
+	truncated := octLen > int64(maxPreviewBytes) || len(raw) > maxPreviewBytes
+	text := truncateUTF8ToBytes(string(raw), maxPreviewBytes, &truncated)
+	return CellPayload{
+		IsNull:     false,
+		IsBinary:   false,
+		Truncated:  truncated,
+		Text:       text,
+		ByteLength: octLen,
+	}, int64(len(text)) + 32
 }
 
 func truncateUTF8ToBytes(s string, maxBytes int, truncated *bool) string {

@@ -1,4 +1,24 @@
 import * as React from "react";
+import {
+  observeElementRect,
+  type Rect,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
+
+export const FALLBACK_VIEWPORT_RECT: Rect = { width: 1200, height: 480 };
+
+export function observeGridViewportRect(
+  instance: Virtualizer<HTMLDivElement, Element>,
+  cb: (rect: Rect) => void,
+) {
+  return observeElementRect(instance, (rect) => {
+    if (rect.width === 0 && rect.height === 0) {
+      cb(FALLBACK_VIEWPORT_RECT);
+      return;
+    }
+    cb(rect);
+  });
+}
 
 export interface VirtualBoxMetrics {
   width?: string;

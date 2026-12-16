@@ -139,3 +139,47 @@ This log tracks each implementation phase defined in [database-manager-implement
   - `docs/performance/PHASE3_BENCHMARKS.md`
 - Completion criteria satisfied: yes
 - Checkpoint commit (if applicable): Phase 3 checkpoint on `afk/2026-12-16`
+
+---
+
+## Phase 4 — SQL workspace and bounded query execution
+
+- Status: `Passed`
+- Implemented scope:
+  - Backend SQL classifier, bounded query execution registry, and NDJSON streaming (`internal/config/config.go`, `internal/connections/registry.go`, `internal/browse/service.go`, `internal/query/{types,classifier,registry,service,query_test}.go`, `docs/architecture/ADR-0003-csp-native-sql-editor.md`): single-statement MySQL/MariaDB lexical scanner parsing executable comments (`/*! ... */`, `/*M! ... */`) and rejecting writes, locking clauses, `INTO OUTFILE`/user variables, `EXPLAIN ANALYZE`, and multi-statements; `APP_QUERY_*` bounds and admission control (`MaxActiveGlobal`, `MaxActivePerProfile`, `MaxActivePerUser`, `MaxQueued`, single-consumer `Attach`, background TTL reaper); dedicated `PoolModeQueryRead` (`ReadTimeout: 130s`) pinning `*sql.Conn` with `SELECT CONNECTION_ID()`, `SET SESSION TRANSACTION READ ONLY`, server timeout (`max_execution_time`/`max_statement_time`), chunked NDJSON streaming (`meta`, batched `rows`, `terminal`), lossless empty-slice formatting (`FormatRawCell`), scoped `KILL QUERY` distinguishing `server_confirmed`, `local_stopped`, and `unknown_outcome`, plain `EXPLAIN` with advisory full-scan/filesort/temporary-table warnings, and metadata-only audit events.
+  - HTTP API, router, and OpenAPI (`internal/httpapi/{handlers_phase4,handlers_phase2,router}.go`, `internal/app/app.go`, `api/openapi.yaml`): five authenticated/CSRF/rate-limited routes (`POST /api/v1/connections/:id/queries`, `POST /api/v1/connections/:id/explain`, `GET /api/v1/queries/:id/stream`, `GET /api/v1/queries/:id`, `POST /api/v1/queries/:id/cancel`), `http.ResponseController.SetWriteDeadline(150s)`, `/health` updated to `phase: 4`, `DefaultVersion = "0.4.0-dev"`, and OpenAPI `0.4.0`.
+  - Lazy CSP-native SQL workspace UI (`web/src/features/editor/{sql-highlighter.ts,SqlCodeEditorImpl.tsx,SqlCodeEditor.tsx,SqlResultsGrid.tsx,ExplainPanel.tsx,SqlWorkspacePage.tsx}`, `web/src/features/browse/grid-primitives.tsx`, `web/src/lib/dom/virtual-layout.ts`, `web/src/lib/api/{client.ts,query-stream.ts}`, `web/src/stores/sql-workspace-store.ts`, `web/src/features/auth/AuthGate.tsx`, `web/src/index.css`): `React.lazy` CSP-native MySQL/MariaDB SQL editor (`SqlCodeEditorImpl`) replacing `monaco-editor@0.58.0` per ADR-0003 (semantic OKLCH syntax tokens, scroll-synced gutter & underlay, `Ctrl/Cmd+Enter`, `Tab`, `Ctrl+Space` cached-metadata completion listbox, native selection range), multi-tab drafts & dirty state, opt-in history/draft persistence OFF by default (`resetSessionUI` on logout), ordinal-keyed virtualized duplicate-column results grid, EXPLAIN table + warnings, and cancellation feedback.
+  - Verification & test suite (`tests/integration/phase4_query_test.go`, `web/src/features/editor/__tests__/sql-workspace.test.tsx`, `tests/e2e/phase4_verify.py`, `scripts/phase4-gate.sh`).
+- Explicitly deferred scope:
+  - Row/cell optimistic-locking writes and structured alter builder (Phase 5).
+  - Streaming CSV/JSONL/SQL exports, CSV import, and background job queue (Phase 6).
+  - Performance stress tuning, observability/Prometheus metrics, Docker hardening, and V1 release (Phases 7–8).
+- Validation window started after implementation completed: yes
+- Commands executed and results:
+  - `PHASE4_SCREENSHOT_DIR=/home/findteam/.gemini/antigravity/brain/e5116c7a-1b3a-4504-8cef-589ab4ed74b3/scratch/phase4 ./scripts/phase4-gate.sh`: PASSED (`exit 0`, `1m30s`)
+    - `[1/8] npm --prefix web run lint && typecheck && test && build`: PASSED (ESLint 0 errors/warnings; `tsc -b --noEmit` 0 errors; Vitest `7` files / `18/18` tests passed in `2.12s`; Vite build `dist/assets/index-DMVNYqRd.js` `595.13 kB` / `172.32 kB` gzip, lazy `dist/assets/SqlCodeEditorImpl-DVSNzU6a.js` `10.02 kB` / `4.05 kB` gzip, `dist/assets/index-zhLCQVw7.css` `47.07 kB` / `8.64 kB` gzip).
+    - `[2/8] go vet ./cmd/... ./internal/... ./migrations/... ./tests/... ./web`, `go test -race -count=1 -v ...`, & `go build -o bin/db-manager ./cmd/server`: PASSED (`internal/app` `1.099s`, `internal/auth` `3.288s`, `internal/browse` `1.014s`, `internal/config` `1.011s`, `internal/connections` `1.087s`, `internal/httpapi` `1.952s`, `internal/observability` `1.011s`, `internal/policy` `1.011s`, `internal/query` `1.096s`, `internal/storage` `1.102s`).
+    - `[3/8] Static security & UI skill checks`: PASSED (zero unsafe DOM/dialog calls, zero `transition-all`/`100vw`/`100vh`/`style={{`, zero `0.0.0.0` test listeners).
+    - `[4/8] & [5/8] docker compose --profile dbs up -d --wait` + `DB_INTEGRATION=1 go test -race -count=1 -v ./tests/integration/...`: PASSED (`TestPhase2LiveMySQLAndMariaDBIntegration` `0.18s`, `TestPhase3LiveMySQLAndMariaDBBrowse` `0.17s`, `TestPhase4LiveMySQLAndMariaDBQueryWorkspace` `2.84s`: `MySQL_8.4` `1.22s`, `MariaDB_11.4` `1.23s`; total `4.235s`).
+    - `[6/8] /home/findteam/.pyenv/shims/python tests/e2e/phase4_verify.py`: PASSED (verified lazy `SqlCodeEditorImpl` chunking, `Ctrl+Space` schema completion & `Escape`, CTE + duplicate-column lossless BIGINT query, line selection run, plain EXPLAIN + warnings, write statement rejection, `SELECT SLEEP(5)` server cancellation, multi-tab drafts & opt-in persistence OFF by default, MariaDB execution, and `320/768/1440px` × Light/Dark zero overflow; `0` console, page, HTTP, external, or CSP errors).
+    - `[7/8] /home/findteam/.pyenv/shims/python tests/e2e/phase3_verify.py`: PASSED (full Phase 3 Playwright regression suite, `0` errors).
+    - `[8/8] /home/findteam/.pyenv/shims/python tests/e2e/phase2_verify.py`: PASSED (full Phase 2 Playwright regression suite, `0` errors).
+- Visual screenshot inspection:
+  - Inspected `01-sql-desktop-light.png`, `02-sql-explain-desktop-light.png`, `03-sql-desktop-dark.png`, and `04-sql-mobile-320.png` directly via image reads; confirmed crisp pixel-aligned gutter numbers and syntax highlighting, legible EXPLAIN plan/warning panel, accessible dark-mode contrast, and zero horizontal overflow on `320px` mobile.
+- Defects fixed in validation window:
+  1. Strict-CSP Monaco replacement (`ADR-0003`): visual verification of `monaco-editor@0.58.0` showed `style-src 'self'` stripping inline `style="..."` / `<style>` layout & highlight rules (`viewLine.js`, `domStylesheets.js`). Uninstalled `monaco-editor` and replaced it with lazy-loaded CSP-native `SqlCodeEditorImpl` + `sql-highlighter.ts` + semantic OKLCH CSS classes in `web/src/index.css`.
+  2. `internal/browse/service.go` & `internal/query/service.go`: replaced `append([]byte(nil), ...)` with `make([]byte, len)` + `copy` so non-NULL empty strings `""` stay distinct from SQL `NULL`.
+  3. `web/src/lib/api/query-stream.ts` & `tests/e2e/phase4_verify.py`: stopped calling `reader.cancel()` on `terminal` frames (letting fetch streams reach clean HTTP EOF), handled Chromium's spurious CDP `net::ERR_ABORTED` notification on completed `Cache-Control: no-store` chunked streams, filtered expected HTTP `403` console messages during write-rejection verification, fixed connection dialog label locators, and scoped grid assertions to `[role="grid"]`.
+  4. `web/src/features/browse/{TableDataGrid,grid-primitives}.tsx` & `web/src/lib/dom/virtual-layout.ts`: eliminated `react-refresh/only-export-components` and unused-import lint errors and synced `formatTime` / `role="alert"` assertions in `SqlWorkspacePage.tsx` and `sql-workspace.test.tsx`.
+  5. `tests/integration/phase4_query_test.go`: corrected `auth.HashPassword` + `Login` session setup and sent both `dbm_session` and `dbm_csrf` double-submit cookies.
+- Regression rerun results:
+  - `./scripts/phase4-gate.sh` ran cleanly from `[1/8]` through `[8/8]` after the final edit (`exit 0`, `0` failures), with `docker ps -a --filter "name=db-manager"` confirmed clean after teardown.
+- Limitations or unavailable infrastructure:
+  - Disposable Compose MySQL `8.4.9` and MariaDB `11.4.14` fixtures remain unencrypted TLS-preferred test containers; TLS `verify_full` remains covered via negative integration test and Phase 2 unit checks.
+- Evidence / logs / benchmark artifacts:
+  - `docs/architecture/ADR-0003-csp-native-sql-editor.md`
+  - `scripts/phase4-gate.sh`
+  - `tests/integration/phase4_query_test.go`
+  - `tests/e2e/phase4_verify.py`
+- Completion criteria satisfied: yes
+- Checkpoint commit (if applicable): Phase 4 checkpoint on `afk/2026-12-16`

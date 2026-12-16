@@ -17,6 +17,7 @@ import (
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/httpapi"
 	"github.com/db-manager/db-manager/internal/policy"
+	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
 )
@@ -31,6 +32,7 @@ type App struct {
 	connSvc   *connections.Service
 	poolReg   *connections.PoolRegistry
 	schemaSvc *schema.Service
+	querySvc  *query.Service
 	auditRec  *audit.Recorder
 	server    *http.Server
 
@@ -110,6 +112,22 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		BrowseTimeout:      cfg.BrowseTimeout,
 		CountTimeout:       cfg.BrowseCountTimeout,
 	})
+	querySvc := query.NewService(connSvc, poolReg, schemaSvc, auditRec, query.ServiceConfig{
+		DefaultTimeout:      cfg.QueryTimeout,
+		MaxTimeout:          cfg.QueryTimeout,
+		DefaultMaxRows:      1000,
+		MaxRows:             cfg.QueryMaxRows,
+		MaxBytes:            cfg.QueryMaxBytes,
+		MaxColumns:          cfg.QueryMaxColumns,
+		CellPreviewBytes:    cfg.QueryCellPreviewBytes,
+		MaxSQLBytes:         cfg.QueryMaxSQLBytes,
+		MaxActiveGlobal:     cfg.QueryMaxActiveGlobal,
+		MaxActivePerProfile: cfg.QueryMaxActivePerProfile,
+		MaxActivePerUser:    cfg.QueryMaxActivePerUser,
+		MaxQueued:           cfg.QueryMaxQueued,
+		AttachTTL:           cfg.QueryAttachTTL,
+		AllowServerKill:     cfg.QueryAllowServerKill,
+	})
 	rateLimiter := auth.NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, nil)
 	cookiePolicy := httpapi.CookiePolicy{
 		Secure:     cfg.SecureCookies,
@@ -129,11 +147,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		PoolRegistry:       poolReg,
 		SchemaService:      schemaSvc,
 		BrowseService:      browseSvc,
+		QueryService:       querySvc,
 		AuditRecorder:      auditRec,
 		CookiePolicy:       cookiePolicy,
 		RateLimiter:        rateLimiter,
 	})
 	if err != nil {
+		querySvc.Close()
 		poolReg.CloseAll()
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize http router: %w", err)
@@ -157,6 +177,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		connSvc:   connSvc,
 		poolReg:   poolReg,
 		schemaSvc: schemaSvc,
+		querySvc:  querySvc,
 		auditRec:  auditRec,
 		server:    srv,
 	}, nil
@@ -236,6 +257,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 			if err := a.server.Shutdown(ctx); err != nil {
 				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown http server: %w", err))
 			}
+		}
+		if a.querySvc != nil {
+			a.querySvc.Close()
 		}
 		if a.poolReg != nil {
 			a.poolReg.CloseAll()

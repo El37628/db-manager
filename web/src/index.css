@@ -108,3 +108,74 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* CSP-native SQL code editor layers & semantic syntax highlighting */
+.sql-editor-layer {
+  font-family: var(--font-mono);
+  line-height: 1.55;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  font-kerning: none;
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+  padding: 0.75rem 0.875rem;
+  margin: 0;
+  border: 0;
+  box-sizing: border-box;
+}
+
+.sql-editor-underlay {
+  padding-inline-end: 2rem;
+  padding-bottom: 1.75rem;
+}
+
+.sql-editor-input {
+  color: transparent;
+  caret-color: var(--text-primary);
+  background: transparent;
+  resize: none;
+}
+
+.sql-editor-input::selection {
+  background-color: var(--accent-subtle);
+  color: var(--text-primary);
+}
+
+.sql-editor-gutter {
+  font-family: var(--font-mono);
+  line-height: 1.55;
+  padding: 0.75rem 0.5rem 1.75rem;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.sql-tok-keyword {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sql-tok-function {
+  color: var(--status-warning-fg);
+}
+
+.sql-tok-string {
+  color: var(--status-success-fg);
+}
+
+.sql-tok-number {
+  color: var(--status-warning-fg);
+}
+
+.sql-tok-ident {
+  color: var(--text-primary);
+}
+
+.sql-tok-comment {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.sql-tok-operator {
+  color: var(--text-secondary);
+}

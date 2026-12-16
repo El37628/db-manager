@@ -12,6 +12,7 @@ import (
 	"github.com/db-manager/db-manager/internal/auth"
 	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
+	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
 	"github.com/gin-gonic/gin"
@@ -36,6 +37,7 @@ type RouterOptions struct {
 	PoolRegistry       *connections.PoolRegistry
 	SchemaService      *schema.Service
 	BrowseService      *browse.Service
+	QueryService       *query.Service
 	AuditRecorder      *audit.Recorder
 	CookiePolicy       CookiePolicy
 	RateLimiter        *auth.IPRateLimiter
@@ -64,7 +66,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 
 	version := opts.Version
 	if version == "" {
-		version = "0.3.0-dev"
+		version = "0.4.0-dev"
 	}
 
 	deps := &phase2Deps{
@@ -73,6 +75,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		poolReg:   opts.PoolRegistry,
 		schemaSvc: opts.SchemaService,
 		browseSvc: opts.BrowseService,
+		querySvc:  opts.QueryService,
 		auditRec:  opts.AuditRecorder,
 		cookies:   opts.CookiePolicy,
 	}
@@ -83,7 +86,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		v1.GET("/health", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
-				"phase":   3,
+				"phase":   4,
 				"version": version,
 			})
 		})
@@ -150,6 +153,14 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 					authed.POST("/connections/:id/browse", deps.handleBrowsePage)
 					authed.POST("/connections/:id/browse/cell", deps.handleBrowseCell)
 					authed.POST("/connections/:id/browse/count", deps.handleBrowseCount)
+				}
+
+				if opts.QueryService != nil {
+					authed.POST("/connections/:id/queries", deps.handleCreateQuery)
+					authed.POST("/connections/:id/explain", deps.handleExplainQuery)
+					authed.GET("/queries/:id/stream", deps.handleStreamQuery)
+					authed.GET("/queries/:id", deps.handleGetQueryStatus)
+					authed.POST("/queries/:id/cancel", deps.handleCancelQuery)
 				}
 
 				adminUsers := authed.Group("")

@@ -13,6 +13,7 @@ import (
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/database"
 	"github.com/db-manager/db-manager/internal/policy"
+	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
 	"github.com/gin-gonic/gin"
@@ -24,6 +25,7 @@ type phase2Deps struct {
 	poolReg   *connections.PoolRegistry
 	schemaSvc *schema.Service
 	browseSvc *browse.Service
+	querySvc  *query.Service
 	auditRec  *audit.Recorder
 	cookies   CookiePolicy
 }

@@ -6,24 +6,33 @@ import { LoginPage } from "@/features/auth/LoginPage";
 import { SetupPage } from "@/features/auth/SetupPage";
 import { ApiClientError } from "@/lib/api/client";
 import { useAuthMeQuery, useAuthStatusQuery } from "@/lib/api/queries";
+import { useSqlWorkspaceStore } from "@/stores/sql-workspace-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 export function AuthGate() {
   const queryClient = useQueryClient();
   const resetSessionUI = useWorkspaceStore((s) => s.resetSessionUI);
+  const resetSqlSessionUI = useSqlWorkspaceStore((s) => s.resetSessionUI);
+  const initSqlUserScope = useSqlWorkspaceStore((s) => s.initUserScope);
   const statusQuery = useAuthStatusQuery();
   const bootstrapped = statusQuery.data?.bootstrapped ?? false;
   const meQuery = useAuthMeQuery(Boolean(statusQuery.data?.bootstrapped));
-  const isAuthenticated = Boolean(meQuery.data?.user);
+  const currentUserId = meQuery.data?.user?.id ?? null;
+  const isAuthenticated = Boolean(currentUserId);
 
   React.useEffect(() => {
     if (!isAuthenticated) {
       resetSessionUI();
+      resetSqlSessionUI();
       queryClient.removeQueries({
         predicate: (q) => q.queryKey[0] !== "auth" && q.queryKey[0] !== "system",
       });
+      return;
     }
-  }, [isAuthenticated, queryClient, resetSessionUI]);
+    if (currentUserId) {
+      initSqlUserScope(currentUserId);
+    }
+  }, [isAuthenticated, currentUserId, queryClient, resetSessionUI, resetSqlSessionUI, initSqlUserScope]);
 
   if (statusQuery.isPending) {
     return (

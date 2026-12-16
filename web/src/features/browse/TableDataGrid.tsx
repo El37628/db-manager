@@ -6,43 +6,30 @@ import {
   type ColumnDef,
   type VisibilityState,
 } from "@tanstack/react-table";
-import {
-  observeElementRect,
-  useVirtualizer,
-  type Rect,
-  type VirtualItem,
-  type Virtualizer,
-} from "@tanstack/react-virtual";
+import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, ArrowUpDown, KeyRound } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import {
+  CellPreview,
+  VirtualGridCell,
+  VirtualGridRow,
+  VirtualHeaderRow,
+} from "@/features/browse/grid-primitives";
 import type {
   CellPayload,
   ColumnDescriptor,
   RowPayload,
   SortSpec,
 } from "@/lib/api/client";
-import { useVirtualBoxMetrics } from "@/lib/dom/virtual-layout";
-import { formatBytes } from "@/lib/formatters/format";
-import { cn } from "@/lib/utils";
+import {
+  FALLBACK_VIEWPORT_RECT,
+  observeGridViewportRect,
+  useVirtualBoxMetrics,
+} from "@/lib/dom/virtual-layout";
 
 const HEADER_HEIGHT = 38;
 const DEFAULT_COL_WIDTH = 170;
 const MIN_COL_WIDTH = 84;
 const MAX_COL_WIDTH = 560;
-const FALLBACK_VIEWPORT_RECT: Rect = { width: 1200, height: 480 };
-
-function observeGridViewportRect(
-  instance: Virtualizer<HTMLDivElement, Element>,
-  cb: (rect: Rect) => void,
-) {
-  return observeElementRect(instance, (rect) => {
-    if (rect.width === 0 && rect.height === 0) {
-      cb(FALLBACK_VIEWPORT_RECT);
-      return;
-    }
-    cb(rect);
-  });
-}
 
 export interface SelectedCellInfo {
   rowIndex: number;
@@ -56,71 +43,6 @@ function defaultColumnWidth(col: ColumnDescriptor): number {
   if (col.data_type === "timestamp" || col.data_type === "datetime") return 190;
   if (col.data_type === "json" || col.data_type.includes("text")) return 240;
   return DEFAULT_COL_WIDTH;
-}
-
-function renderCellPreview(cell: CellPayload) {
-  if (cell.is_null) {
-    return (
-      <Badge tone="neutral" className="font-mono text-[0.6875rem]">
-        NULL
-      </Badge>
-    );
-  }
-  if (cell.is_binary) {
-    return (
-      <Badge tone="warning" className="font-mono text-[0.6875rem]">
-        Binary · {formatBytes(cell.byte_length)}
-      </Badge>
-    );
-  }
-  const txt = cell.text ?? "";
-  if (txt === "") {
-    return <span className="font-mono text-xs italic text-ink-muted">(empty)</span>;
-  }
-  return (
-    <span className="flex min-w-0 items-center gap-1.5">
-      <span className="truncate font-mono text-xs tabular-nums text-ink">
-        <bdi>{txt}</bdi>
-      </span>
-      {cell.truncated ? (
-        <Badge tone="info" className="shrink-0 text-[0.6875rem]">
-          Truncated
-        </Badge>
-      ) : null}
-    </span>
-  );
-}
-
-function VirtualHeaderRow({
-  totalWidth,
-  leftPad,
-  rightPad,
-  children,
-}: {
-  totalWidth: number;
-  leftPad: number;
-  rightPad: number;
-  children: React.ReactNode;
-}) {
-  const rowRef = React.useRef<HTMLDivElement | null>(null);
-  const leftRef = React.useRef<HTMLDivElement | null>(null);
-  const rightRef = React.useRef<HTMLDivElement | null>(null);
-
-  useVirtualBoxMetrics(rowRef, { width: `${totalWidth}px`, height: `${HEADER_HEIGHT}px` });
-  useVirtualBoxMetrics(leftRef, { width: `${leftPad}px` });
-  useVirtualBoxMetrics(rightRef, { width: `${rightPad}px` });
-
-  return (
-    <div
-      ref={rowRef}
-      role="row"
-      className="sticky top-0 z-20 flex border-b border-line bg-subtle text-xs font-medium text-ink-secondary"
-    >
-      <div ref={leftRef} className="shrink-0" aria-hidden="true" />
-      {children}
-      <div ref={rightRef} className="shrink-0" aria-hidden="true" />
-    </div>
-  );
 }
 
 function VirtualHeaderCell({
@@ -189,82 +111,6 @@ function VirtualHeaderCell({
         }}
         className="ms-1 h-5 w-2 shrink-0 cursor-col-resize rounded-sm hover:bg-accent-tint focus-visible:bg-accent-tint"
       />
-    </div>
-  );
-}
-
-function VirtualGridRow({
-  topOffset,
-  height,
-  totalWidth,
-  leftPad,
-  rightPad,
-  children,
-}: {
-  topOffset: number;
-  height: number;
-  totalWidth: number;
-  leftPad: number;
-  rightPad: number;
-  children: React.ReactNode;
-}) {
-  const rowRef = React.useRef<HTMLDivElement | null>(null);
-  const leftRef = React.useRef<HTMLDivElement | null>(null);
-  const rightRef = React.useRef<HTMLDivElement | null>(null);
-
-  useVirtualBoxMetrics(rowRef, {
-    width: `${totalWidth}px`,
-    height: `${height}px`,
-    transform: `translate3d(0, ${topOffset}px, 0)`,
-  });
-  useVirtualBoxMetrics(leftRef, { width: `${leftPad}px` });
-  useVirtualBoxMetrics(rightRef, { width: `${rightPad}px` });
-
-  return (
-    <div
-      ref={rowRef}
-      role="row"
-      className="absolute top-0 start-0 flex items-stretch border-b border-line bg-surface hover:bg-hover transition-[background-color] duration-150 ease-out"
-    >
-      <div ref={leftRef} className="shrink-0" aria-hidden="true" />
-      {children}
-      <div ref={rightRef} className="shrink-0" aria-hidden="true" />
-    </div>
-  );
-}
-
-function VirtualGridCell({
-  width,
-  height,
-  selected,
-  onClick,
-  ariaLabel,
-  children,
-}: {
-  width: number;
-  height: number;
-  selected: boolean;
-  onClick: () => void;
-  ariaLabel: string;
-  children: React.ReactNode;
-}) {
-  const cellRef = React.useRef<HTMLDivElement | null>(null);
-  useVirtualBoxMetrics(cellRef, { width: `${width}px`, height: `${height}px` });
-
-  return (
-    <div ref={cellRef} role="gridcell" className="flex shrink-0 border-e border-line">
-      <button
-        type="button"
-        onClick={onClick}
-        aria-label={ariaLabel}
-        aria-pressed={selected}
-        className={cn(
-          "flex h-full w-full min-w-0 items-center px-2.5 text-start cursor-pointer transition-[background-color] duration-150 ease-out",
-          selected ? "bg-accent-tint ring-1 ring-inset ring-accent" : "hover:bg-hover",
-        )}
-      >
-        {children}
-      </button>
     </div>
   );
 }
@@ -342,7 +188,7 @@ export function TableDataGrid({
         },
         cell: (info) => {
           const cellPayload = info.getValue() as CellPayload | undefined;
-          return cellPayload ? renderCellPreview(cellPayload) : null;
+          return cellPayload ? <CellPreview cell={cellPayload} /> : null;
         },
         meta: { descriptor: col, colIndex: idx },
       })),
@@ -425,7 +271,7 @@ export function TableDataGrid({
     >
       <div ref={canvasRef} className="relative">
         {headerGroup ? (
-          <VirtualHeaderRow totalWidth={totalWidth} leftPad={leftPad} rightPad={rightPad}>
+          <VirtualHeaderRow headerHeight={HEADER_HEIGHT} totalWidth={totalWidth} leftPad={leftPad} rightPad={rightPad}>
             {vCols.map((vCol) => {
               const leaf = visibleLeafCols[vCol.index];
               const header = headerGroup.headers.find((h) => h.column.id === leaf?.id);
