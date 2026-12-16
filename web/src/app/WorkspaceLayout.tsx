@@ -1,28 +1,37 @@
 import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
   Database,
   Loader2,
+  LogOut,
   Menu,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Shield,
   Sun,
+  User,
 } from "lucide-react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
 import { SidebarContent } from "@/features/explorer/SidebarContent";
-import { useReadinessQuery } from "@/lib/api/queries";
+import { logoutUser } from "@/lib/api/client";
+import {
+  AUTH_ME_QUERY_KEY,
+  AUTH_STATUS_QUERY_KEY,
+  useAuthMeQuery,
+  useReadinessQuery,
+} from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 export function WorkspaceLayout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const resolvedTheme = useWorkspaceStore((s) => s.resolvedTheme);
   const density = useWorkspaceStore((s) => s.density);
@@ -38,7 +47,9 @@ export function WorkspaceLayout() {
   const mainRef = React.useRef<HTMLElement | null>(null);
   const tabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const isFirstRenderRef = React.useRef(true);
+  const [signingOut, setSigningOut] = React.useState(false);
 
+  const meQuery = useAuthMeQuery(true);
   const readinessQuery = useReadinessQuery();
 
   React.useEffect(() => {
@@ -80,6 +91,20 @@ export function WorkspaceLayout() {
       }
     }
   };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await logoutUser();
+    } finally {
+      await queryClient.cancelQueries();
+      queryClient.setQueryData(AUTH_STATUS_QUERY_KEY, { bootstrapped: true });
+      queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
+      navigate("/", { replace: true });
+    }
+  };
+
+  const currentUser = meQuery.data?.user;
 
   return (
     <div
@@ -137,11 +162,15 @@ export function WorkspaceLayout() {
             </Link>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <Badge tone="neutral" className="hidden sm:inline-flex">
-              <Shield className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-              <span>Read-only shell</span>
-            </Badge>
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+            {currentUser ? (
+              <Badge tone="neutral" className="hidden md:inline-flex">
+                <User className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>
+                  <bdi>{currentUser.username}</bdi> ({currentUser.role})
+                </span>
+              </Badge>
+            ) : null}
 
             {readinessQuery.isPending ? (
               <Badge tone="neutral">
@@ -173,6 +202,18 @@ export function WorkspaceLayout() {
               ) : (
                 <Moon className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
               )}
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              className="px-2 sm:px-2.5"
+              aria-label="Sign out"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+            >
+              <LogOut className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <span className="hidden sm:inline">Sign out</span>
             </Button>
           </div>
         </header>
@@ -231,7 +272,7 @@ export function WorkspaceLayout() {
                 density === "compact" ? "p-3 sm:p-4" : "p-4 sm:p-6",
               )}
             >
-              <div className="mx-auto w-full max-w-6xl">
+              <div className="mx-auto w-full min-w-0 max-w-6xl">
                 <Outlet />
               </div>
             </main>

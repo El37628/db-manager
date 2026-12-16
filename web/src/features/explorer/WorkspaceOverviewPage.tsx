@@ -18,7 +18,14 @@ import {
 } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/ui/state-panel";
 import { ApiClientError } from "@/lib/api/client";
-import { useDocumentTitle, useHealthQuery, useReadinessQuery } from "@/lib/api/queries";
+import {
+  useAuthMeQuery,
+  useConnectionsQuery,
+  useDocumentTitle,
+  useHealthQuery,
+  useReadinessQuery,
+} from "@/lib/api/queries";
+import { formatNumber } from "@/lib/formatters/format";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 interface PhaseModule {
@@ -39,7 +46,7 @@ const PHASE_MODULES: PhaseModule[] = [
     phase: "Phase 2",
     name: "Authentication & connections",
     scope: "Argon2id sign-in, encrypted connection profiles, verified TLS, lazy schema tree",
-    active: false,
+    active: true,
   },
   {
     phase: "Phase 3",
@@ -73,6 +80,8 @@ export function WorkspaceOverviewPage() {
   const announce = useWorkspaceStore((s) => s.announce);
   const density = useWorkspaceStore((s) => s.density);
 
+  const meQuery = useAuthMeQuery(true);
+  const connectionsQuery = useConnectionsQuery(true);
   const healthQuery = useHealthQuery();
   const readinessQuery = useReadinessQuery();
 
@@ -93,7 +102,7 @@ export function WorkspaceOverviewPage() {
             Database workspace
           </h1>
           <p className="text-sm leading-[1.55] text-ink-secondary max-w-[68ch]">
-            Self-hosted MySQL and MariaDB administration shell. Phase 1 establishes internal SQLite persistence, strict HTTP security boundaries, and this workspace layout before enabling target database access.
+            Signed in as <bdi className="font-medium text-ink">{meQuery.data?.user.username ?? "operator"}</bdi> ({meQuery.data?.user.role ?? "viewer"}). Manage MySQL and MariaDB profiles and explore schema metadata safely without automatic row counts.
           </p>
         </div>
 
@@ -164,15 +173,15 @@ export function WorkspaceOverviewPage() {
                   </dd>
                 </div>
                 <div className="min-w-0 space-y-1">
-                  <dt className="text-xs text-ink-secondary">Active phase</dt>
+                  <dt className="text-xs text-ink-secondary">Connections</dt>
                   <dd className="font-mono text-sm font-medium text-ink tabular-nums">
-                    {healthQuery.data?.phase ?? 1}
+                    {connectionsQuery.data ? formatNumber(connectionsQuery.data.length) : "—"}
                   </dd>
                 </div>
                 <div className="min-w-0 space-y-1">
-                  <dt className="text-xs text-ink-secondary">Build version</dt>
+                  <dt className="text-xs text-ink-secondary">Active phase</dt>
                   <dd className="font-mono text-sm font-medium text-ink tabular-nums">
-                    {healthQuery.data?.version ?? "0.1.0"}
+                    {healthQuery.data?.phase ?? 2}
                   </dd>
                 </div>
               </dl>
@@ -184,7 +193,7 @@ export function WorkspaceOverviewPage() {
           <CardHeader>
             <CardTitle>Production safety posture</CardTitle>
             <CardDescription>
-              Unfinished database features remain disabled until their security gates pass.
+              Authentication, outbound allowlists, and privileges-aware schema discovery are enforced server-side.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -195,9 +204,9 @@ export function WorkspaceOverviewPage() {
                 aria-hidden="true"
               />
               <div className="min-w-0 space-y-1">
-                <p className="text-sm font-medium text-ink">No unauthenticated database endpoints</p>
+                <p className="text-sm font-medium text-ink">Authenticated & CSRF-protected API</p>
                 <p className="text-xs leading-[1.5] text-ink-secondary">
-                  Only liveness and internal storage readiness endpoints are exposed in Phase 1. Authentication, encrypted credential storage, and target MySQL/MariaDB pools activate in Phase 2.
+                  Server-side sessions, AES-GCM credential encryption, and outbound network policies isolate target database access.
                 </p>
               </div>
             </div>
@@ -210,7 +219,7 @@ export function WorkspaceOverviewPage() {
               <div className="min-w-0 space-y-1">
                 <p className="text-sm font-medium text-ink">Zero automatic full-table counts</p>
                 <p className="text-xs leading-[1.5] text-ink-secondary">
-                  Data access is designed for bounded page slices, keyset pagination, and explicit cancellable counts.
+                  Schema exploration reads information_schema metadata only without scanning table contents.
                 </p>
               </div>
             </div>

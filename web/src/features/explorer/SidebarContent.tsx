@@ -1,16 +1,32 @@
 import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
+  ChevronDown,
+  ChevronRight,
   Database,
+  Eye,
   LayoutGrid,
   ListChecks,
+  RefreshCw,
   Search,
   Server,
   Settings,
+  Table2,
   TerminalSquare,
 } from "lucide-react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { fetchSchemas, fetchTables } from "@/lib/api/client";
+import {
+  useAuthMeQuery,
+  useConnectionsQuery,
+  useSchemasQuery,
+  useTablesQuery,
+} from "@/lib/api/queries";
+import { formatNumber } from "@/lib/formatters/format";
 import { cn } from "@/lib/utils";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
@@ -29,6 +45,112 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
+function SchemaBranch({
+  connectionId,
+  schemaName,
+  filterQuery,
+  expanded,
+  onToggle,
+  onNavigate,
+}: {
+  connectionId: string;
+  schemaName: string;
+  filterQuery: string;
+  expanded: boolean;
+  onToggle: () => void;
+  onNavigate?: () => void;
+}) {
+  const params = useParams();
+  const tablesQuery = useTablesQuery(connectionId, schemaName, expanded);
+  const tables = React.useMemo(() => tablesQuery.data?.tables ?? [], [tablesQuery.data]);
+  const filteredTables = React.useMemo(() => {
+    if (!filterQuery) {
+      return tables;
+    }
+    if (schemaName.toLowerCase().includes(filterQuery)) {
+      return tables;
+    }
+    return tables.filter((t) => t.name.toLowerCase().includes(filterQuery));
+  }, [tables, filterQuery, schemaName]);
+
+  return (
+    <li className="space-y-0.5">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="flex w-full min-h-8 items-center gap-1.5 rounded-md px-2 py-1 text-start text-xs font-medium text-ink transition-[background-color,color] duration-150 ease-out hover:bg-hover cursor-pointer"
+      >
+        {expanded ? (
+          <ChevronDown className="size-3.5 shrink-0 text-ink-muted" strokeWidth={1.5} aria-hidden="true" />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0 text-ink-muted" strokeWidth={1.5} aria-hidden="true" />
+        )}
+        <Database className="size-3.5 shrink-0 text-accent-fg" strokeWidth={1.5} aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          <bdi>{schemaName}</bdi>
+        </span>
+      </button>
+
+      {expanded ? (
+        <div className="ms-4 border-s border-line ps-2 space-y-0.5">
+          {tablesQuery.isPending ? (
+            <p className="px-2 py-1 text-xs text-ink-muted">Loading tables…</p>
+          ) : tablesQuery.isError ? (
+            <p className="px-2 py-1 text-xs text-danger-fg">Failed to load tables.</p>
+          ) : filteredTables.length === 0 ? (
+            <p className="px-2 py-1 text-xs text-ink-muted">
+              {filterQuery ? "No matching tables." : "No accessible tables."}
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {filteredTables.map((tbl) => {
+                const isView = tbl.type.toUpperCase().includes("VIEW");
+                const isSelected =
+                  params.connectionId === connectionId &&
+                  params.schema === schemaName &&
+                  params.table === tbl.name;
+                return (
+                  <li key={tbl.name}>
+                    <Link
+                      to={`/connections/${encodeURIComponent(connectionId)}/schemas/${encodeURIComponent(schemaName)}/tables/${encodeURIComponent(tbl.name)}`}
+                      onClick={onNavigate}
+                      className={cn(
+                        "flex min-h-8 items-center justify-between gap-2 rounded-md px-2 py-1 text-xs transition-[background-color,color] duration-150 ease-out",
+                        isSelected
+                          ? "bg-accent-tint text-accent-fg font-medium"
+                          : "text-ink-secondary hover:bg-hover hover:text-ink",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {isView ? (
+                          <Eye className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        ) : (
+                          <Table2 className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        )}
+                        <span className="truncate">
+                          <bdi>{tbl.name}</bdi>
+                        </span>
+                      </span>
+                      {isView ? (
+                        <span className="shrink-0 text-[0.6875rem] text-ink-muted">view</span>
+                      ) : tbl.estimated_rows !== null ? (
+                        <span className="shrink-0 font-mono text-[0.6875rem] text-ink-muted tabular-nums">
+                          ~{formatNumber(tbl.estimated_rows)}
+                        </span>
+                      ) : null}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 export function SidebarContent({
   onNavigate,
   idPrefix = "desktop",
@@ -36,17 +158,115 @@ export function SidebarContent({
   onNavigate?: () => void;
   idPrefix?: string;
 }) {
+  const queryClient = useQueryClient();
   const [filterText, setFilterText] = React.useState("");
-  const density = useWorkspaceStore((s) => s.density);
-  const filterId = `${idPrefix}-explorer-filter`;
+  const [refreshing, setRefreshing] = React.useState(false);
 
+  const density = useWorkspaceStore((s) => s.density);
+  const activeConnectionId = useWorkspaceStore((s) => s.activeConnectionId);
+  const expandedSchemasMap = useWorkspaceStore((s) => s.expandedSchemas);
+  const setActiveConnectionId = useWorkspaceStore((s) => s.setActiveConnectionId);
+  const toggleSchemaExpanded = useWorkspaceStore((s) => s.toggleSchemaExpanded);
+  const announce = useWorkspaceStore((s) => s.announce);
+
+  const { connectionId: routeConnectionId } = useParams();
+  const lastRouteConnRef = React.useRef<string | undefined>(undefined);
+  const meQuery = useAuthMeQuery(true);
+  const isAuthenticated = Boolean(meQuery.data?.user);
+  const connectionsQuery = useConnectionsQuery(isAuthenticated);
+  const connections = React.useMemo(
+    () => connectionsQuery.data ?? [],
+    [connectionsQuery.data],
+  );
+
+  React.useEffect(() => {
+    if (!isAuthenticated || connections.length === 0) {
+      return;
+    }
+    const routeChanged = routeConnectionId !== lastRouteConnRef.current;
+    if (routeConnectionId && connections.some((c) => c.id === routeConnectionId)) {
+      if (routeChanged || !activeConnectionId) {
+        lastRouteConnRef.current = routeConnectionId;
+        if (activeConnectionId !== routeConnectionId) {
+          setActiveConnectionId(routeConnectionId);
+        }
+        return;
+      }
+    } else {
+      lastRouteConnRef.current = routeConnectionId;
+    }
+    if (!activeConnectionId || !connections.some((c) => c.id === activeConnectionId)) {
+      const first = connections[0];
+      if (first) {
+        setActiveConnectionId(first.id);
+      }
+    }
+  }, [
+    isAuthenticated,
+    connections,
+    routeConnectionId,
+    activeConnectionId,
+    setActiveConnectionId,
+  ]);
+
+  const schemasQuery = useSchemasQuery(isAuthenticated ? activeConnectionId : null);
+  const schemas = React.useMemo(() => schemasQuery.data?.schemas ?? [], [schemasQuery.data]);
+  const expandedForConn = activeConnectionId ? (expandedSchemasMap[activeConnectionId] ?? []) : [];
+
+  const filterId = `${idPrefix}-explorer-filter`;
+  const connSelectId = `${idPrefix}-explorer-connection`;
   const normalizedQuery = filterText.trim().toLowerCase();
+
   const visibleItems = React.useMemo(() => {
     if (!normalizedQuery) {
       return NAV_ITEMS;
     }
     return NAV_ITEMS.filter((item) => item.label.toLowerCase().includes(normalizedQuery));
   }, [normalizedQuery]);
+
+  const visibleSchemas = React.useMemo(() => {
+    if (!normalizedQuery) {
+      return schemas;
+    }
+    return schemas.filter((s) => {
+      if (s.name.toLowerCase().includes(normalizedQuery)) {
+        return true;
+      }
+      if (!activeConnectionId) {
+        return false;
+      }
+      const cachedTables = queryClient.getQueryData<{ tables: Array<{ name: string }> }>([
+        "explorer",
+        activeConnectionId,
+        "tables",
+        s.name,
+      ]);
+      return Boolean(
+        cachedTables?.tables.some((t) => t.name.toLowerCase().includes(normalizedQuery)),
+      );
+    });
+  }, [schemas, normalizedQuery, activeConnectionId, queryClient]);
+
+  const handleRefreshSchemas = async () => {
+    if (!activeConnectionId) {
+      return;
+    }
+    setRefreshing(true);
+    try {
+      const freshSchemas = await fetchSchemas(activeConnectionId, true);
+      queryClient.setQueryData(["explorer", activeConnectionId, "schemas"], freshSchemas);
+      for (const schemaName of expandedForConn) {
+        const freshTables = await fetchTables(activeConnectionId, schemaName, true);
+        queryClient.setQueryData(
+          ["explorer", activeConnectionId, "tables", schemaName],
+          freshTables,
+        );
+      }
+      announce("Schema explorer refreshed");
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <div className="flex h-full min-w-0 flex-col gap-5">
@@ -120,35 +340,106 @@ export function SidebarContent({
         )}
       </nav>
 
-      <section aria-labelledby={`${idPrefix}-schema-heading`} className="space-y-2">
-        <h2
-          id={`${idPrefix}-schema-heading`}
-          className="px-2 text-xs font-semibold text-ink-secondary"
-        >
-          Schema explorer
-        </h2>
-        <div className="rounded-lg border border-line bg-surface p-3 space-y-2.5">
-          <div className="flex items-start gap-2">
-            <Database
-              className="mt-0.5 size-4 shrink-0 text-ink-muted"
-              strokeWidth={1.5}
-              aria-hidden={true}
-            />
-            <div className="min-w-0 space-y-1">
-              <p className="text-xs font-medium text-ink">No active connection</p>
-              <p className="text-xs leading-[1.45] text-ink-secondary">
-                Database tree browsing activates once profiles are added in Phase 2.
-              </p>
-            </div>
-          </div>
-          <Link
-            to="/connections"
-            onClick={onNavigate}
-            className="inline-flex h-8 w-full items-center justify-center rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink transition-[background-color,color] duration-150 ease-out hover:bg-hover"
+      <section aria-labelledby={`${idPrefix}-schema-heading`} className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 px-2">
+          <h2
+            id={`${idPrefix}-schema-heading`}
+            className="text-xs font-semibold text-ink-secondary"
           >
-            Go to connections
-          </Link>
+            Schema explorer
+          </h2>
+          {activeConnectionId ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-7"
+              aria-label="Refresh schema explorer"
+              disabled={refreshing}
+              onClick={() => void handleRefreshSchemas()}
+            >
+              <RefreshCw
+                className={cn("size-3.5 shrink-0", refreshing && "animate-spin")}
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+            </Button>
+          ) : null}
         </div>
+
+        {connections.length === 0 ? (
+          <div className="rounded-lg border border-line bg-surface p-3 space-y-2.5">
+            <div className="flex items-start gap-2">
+              <Database
+                className="mt-0.5 size-4 shrink-0 text-ink-muted"
+                strokeWidth={1.5}
+                aria-hidden={true}
+              />
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-medium text-ink">No active connection</p>
+                <p className="text-xs leading-[1.45] text-ink-secondary">
+                  Add or select a connection profile to inspect accessible databases and tables.
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/connections"
+              onClick={onNavigate}
+              className="inline-flex h-8 w-full items-center justify-center rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink transition-[background-color,color] duration-150 ease-out hover:bg-hover"
+            >
+              Go to connections
+            </Link>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="space-y-1">
+              <Label htmlFor={connSelectId} className="px-2 text-xs text-ink-secondary">
+                Active connection
+              </Label>
+              <Select
+                id={connSelectId}
+                name="activeConnection"
+                value={activeConnectionId ?? ""}
+                onChange={(e) => setActiveConnectionId(e.target.value || null)}
+                className="h-9 sm:h-8 text-xs"
+              >
+                {connections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.dialect})
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            {schemasQuery.isPending ? (
+              <p className="px-2 text-xs text-ink-secondary">Loading schemas…</p>
+            ) : schemasQuery.isError ? (
+              <div className="rounded-md border border-line bg-danger-bg p-2.5 text-xs text-danger-fg space-y-2">
+                <p>Unable to list schemas for this connection.</p>
+                <Button variant="secondary" size="sm" onClick={() => void handleRefreshSchemas()}>
+                  Retry
+                </Button>
+              </div>
+            ) : visibleSchemas.length === 0 ? (
+              <p className="px-2 text-xs text-ink-secondary">
+                {normalizedQuery ? "No loaded schemas match filter." : "No accessible schemas found."}
+              </p>
+            ) : (
+              <ul className="space-y-1">
+                {visibleSchemas.map((s) => (
+                  <SchemaBranch
+                    key={s.name}
+                    connectionId={activeConnectionId!}
+                    schemaName={s.name}
+                    filterQuery={normalizedQuery}
+                    expanded={expandedForConn.includes(s.name)}
+                    onToggle={() => toggleSchemaExpanded(activeConnectionId!, s.name)}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

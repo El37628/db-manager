@@ -1,16 +1,135 @@
-import { Lock, Server } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  FolderTree,
+  Pencil,
+  Plus,
+  Server,
+  Shield,
+  ShieldAlert,
+  Trash2,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { EmptyState } from "@/components/ui/state-panel";
-import { useDocumentTitle } from "@/lib/api/queries";
+import { ModalDialog } from "@/components/ui/dialog";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state-panel";
+import { ConnectionFormDialog } from "@/features/connections/ConnectionFormDialog";
+import {
+  ApiClientError,
+  checkConnection,
+  createConnection,
+  deleteConnection,
+  updateConnection,
+  type ConnectionDiagnostic,
+  type ConnectionProfileView,
+  type SaveConnectionPayload,
+} from "@/lib/api/client";
+import {
+  CONNECTIONS_QUERY_KEY,
+  useAuthMeQuery,
+  useConnectionsQuery,
+  useDocumentTitle,
+} from "@/lib/api/queries";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+
+interface DiagnosticState {
+  loading: boolean;
+  result?: ConnectionDiagnostic;
+  error?: string;
+  requestId?: string;
+}
 
 export function ConnectionsPage() {
   useDocumentTitle("Connections");
-  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const density = useWorkspaceStore((s) => s.density);
+  const activeConnectionId = useWorkspaceStore((s) => s.activeConnectionId);
+  const setActiveConnectionId = useWorkspaceStore((s) => s.setActiveConnectionId);
+  const setMobileNavOpen = useWorkspaceStore((s) => s.setMobileNavOpen);
+  const announce = useWorkspaceStore((s) => s.announce);
+
+  const meQuery = useAuthMeQuery(true);
+  const isAdmin = meQuery.data?.user.role === "admin";
+  const connectionsQuery = useConnectionsQuery(true);
+
+  const [formOpen, setFormOpen] = React.useState(false);
+  const [editing, setEditing] = React.useState<ConnectionProfileView | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<ConnectionProfileView | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = React.useState<Record<string, DiagnosticState>>({});
+
+  const addBtnRef = React.useRef<HTMLButtonElement | null>(null);
+
+  const handleSave = async (payload: SaveConnectionPayload, existingId?: string) => {
+    if (existingId) {
+      await updateConnection(existingId, payload);
+      await queryClient.invalidateQueries({ queryKey: CONNECTIONS_QUERY_KEY });
+      announce(`Connection ${payload.name} updated`);
+    } else {
+      const created = await createConnection(payload);
+      await queryClient.invalidateQueries({ queryKey: CONNECTIONS_QUERY_KEY });
+      setActiveConnectionId(created.id);
+      announce(`Connection ${created.name} created`);
+    }
+  };
+
+  const handleTest = async (conn: ConnectionProfileView) => {
+    setDiagnostics((prev) => ({
+      ...prev,
+      [conn.id]: { loading: true },
+    }));
+    try {
+      const result = await checkConnection(conn.id);
+      setDiagnostics((prev) => ({
+        ...prev,
+        [conn.id]: { loading: false, result },
+      }));
+      announce(`Connection ${conn.name} verified (${result.dialect} ${result.version})`);
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : "Unable to verify connection. Check network connectivity and server status.";
+      const requestId = err instanceof ApiClientError ? err.requestId : undefined;
+      setDiagnostics((prev) => ({
+        ...prev,
+        [conn.id]: { loading: false, error: msg, requestId },
+      }));
+      announce(`Connection check failed for ${conn.name}`);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteConnection(deleteTarget.id);
+      if (activeConnectionId === deleteTarget.id) {
+        setActiveConnectionId(null);
+      }
+      announce(`Connection ${deleteTarget.name} deleted`);
+      setDeleteTarget(null);
+      await queryClient.invalidateQueries({ queryKey: CONNECTIONS_QUERY_KEY });
+    } catch (err) {
+      setDeleteError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Unable to delete connection profile.",
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const connections = connectionsQuery.data ?? [];
 
   return (
     <div className={density === "compact" ? "space-y-4" : "space-y-6"}>
@@ -20,50 +139,264 @@ export function ConnectionsPage() {
             Connections
           </h1>
           <p className="text-sm leading-[1.55] text-ink-secondary max-w-[68ch]">
-            Manage MySQL 8.0/8.4 and MariaDB 10.11/11.4 connection profiles with explicit network allowlists and TLS verification.
+            Manage authorized MySQL and MariaDB profiles, run live connectivity diagnostics, and select an active target for schema exploration.
           </p>
         </div>
-        <Badge tone="warning">
-          <Lock className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-          <span>Activates in Phase 2</span>
-        </Badge>
+
+        {isAdmin && connections.length > 0 ? (
+          <Button
+            ref={addBtnRef}
+            variant="primary"
+            onClick={() => {
+              setEditing(null);
+              setFormOpen(true);
+            }}
+          >
+            <Plus className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+            Add connection
+          </Button>
+        ) : null}
       </div>
 
-      <EmptyState
-        icon={<Server className="size-4 shrink-0" strokeWidth={1.5} />}
-        title="No database connections configured"
-        description="Connection creation and target database pooling are intentionally disabled in Phase 1 until Argon2id authentication, CSRF protection, and AES-GCM master-key encryption are active in Phase 2."
-        action={
-          <Button variant="primary" onClick={() => navigate("/settings")}>
-            Inspect system readiness
-          </Button>
-        }
+      {connectionsQuery.isPending ? (
+        <LoadingState label="Loading authorized connection profiles…" />
+      ) : connectionsQuery.isError ? (
+        <ErrorState
+          title="Unable to load connections"
+          description={
+            connectionsQuery.error instanceof ApiClientError
+              ? connectionsQuery.error.message
+              : "Could not retrieve connection profiles from the server."
+          }
+          requestId={
+            connectionsQuery.error instanceof ApiClientError
+              ? connectionsQuery.error.requestId
+              : undefined
+          }
+          onRetry={() => void connectionsQuery.refetch()}
+        />
+      ) : connections.length === 0 ? (
+        <EmptyState
+          icon={<Server className="size-4 shrink-0" strokeWidth={1.5} />}
+          title="No database connections available"
+          description={
+            isAdmin
+              ? "Add a MySQL 8.0/8.4 or MariaDB 10.11/11.4 connection profile to inspect schemas and table metadata."
+              : "No database connections have been granted to your account. Ask an administrator to assign access."
+          }
+          action={
+            isAdmin ? (
+              <Button
+                ref={addBtnRef}
+                variant="primary"
+                onClick={() => {
+                  setEditing(null);
+                  setFormOpen(true);
+                }}
+              >
+                <Plus className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                Add connection
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-4">
+          {connections.map((conn) => {
+            const diag = diagnostics[conn.id];
+            const isSelected = activeConnectionId === conn.id;
+            return (
+              <Card key={conn.id}>
+                <CardHeader className="gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CardTitle>
+                          <bdi>{conn.name}</bdi>
+                        </CardTitle>
+                        <Badge tone="info">
+                          <span>{conn.dialect === "mariadb" ? "MariaDB" : "MySQL"}</span>
+                        </Badge>
+                        {conn.read_only ? (
+                          <Badge tone="success">
+                            <Shield className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            <span>Read-only</span>
+                          </Badge>
+                        ) : (
+                          <Badge tone="warning">
+                            <ShieldAlert className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            <span>Write-capable</span>
+                          </Badge>
+                        )}
+                        {conn.is_production ? (
+                          <Badge tone="danger">
+                            <AlertTriangle className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            <span>Production</span>
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <CardDescription>
+                        <span className="font-mono text-xs tabular-nums break-all">
+                          <bdi>{conn.username}</bdi>@<bdi>{conn.host}:{conn.port}</bdi>
+                          {conn.default_database ? (
+                            <>
+                              /<bdi>{conn.default_database}</bdi>
+                            </>
+                          ) : null}
+                        </span>
+                        {" — "}
+                        <span>TLS: {conn.tls_mode}</span>
+                      </CardDescription>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setActiveConnectionId(conn.id);
+                          announce(`Active explorer connection set to ${conn.name}`);
+                          if (window.innerWidth < 1024) {
+                            setMobileNavOpen(true);
+                          }
+                        }}
+                      >
+                        <FolderTree className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        {isSelected ? "Active in explorer" : "Explore schemas"}
+                      </Button>
+
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={Boolean(diag?.loading)}
+                        onClick={() => void handleTest(conn)}
+                      >
+                        <Activity className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        {diag?.loading ? "Testing…" : "Test connection"}
+                      </Button>
+
+                      {isAdmin ? (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Edit ${conn.name}`}
+                            onClick={() => {
+                              setEditing(conn);
+                              setFormOpen(true);
+                            }}
+                          >
+                            <Pencil className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            Edit
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Delete ${conn.name}`}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget(conn);
+                            }}
+                          >
+                            <Trash2 className="size-3.5 shrink-0 text-danger-fg" strokeWidth={1.5} aria-hidden="true" />
+                            Delete
+                          </Button>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                </CardHeader>
+
+                {diag && !diag.loading ? (
+                  <CardContent>
+                    {diag.result ? (
+                      <div className="rounded-md border border-line bg-subtle p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-xs font-medium text-success-fg">
+                            <CheckCircle2 className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                            <span>Connected cleanly</span>
+                          </span>
+                          <span className="font-mono text-xs text-ink-secondary tabular-nums">
+                            {diag.result.latency_ms} ms
+                          </span>
+                        </div>
+                        <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
+                          <div>
+                            <dt className="text-ink-secondary">Server version</dt>
+                            <dd className="font-mono text-ink break-words">
+                              <bdi>{diag.result.version}</bdi>
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-ink-secondary">Dialect</dt>
+                            <dd className="font-mono text-ink">{diag.result.dialect}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-ink-secondary">Capabilities</dt>
+                            <dd className="text-ink">
+                              {diag.result.capabilities.SupportsMaxExecutionTime
+                                ? "MAX_EXECUTION_TIME, KILL QUERY"
+                                : "KILL QUERY, estimated rows"}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+                    ) : diag.error ? (
+                      <div
+                        role="alert"
+                        className="rounded-md border border-line bg-danger-bg p-3 text-danger-fg space-y-1"
+                      >
+                        <p className="text-xs font-medium">{diag.error}</p>
+                        {diag.requestId ? (
+                          <p className="font-mono text-xs tabular-nums">
+                            Request ID: <bdi>{diag.requestId}</bdi>
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </CardContent>
+                ) : null}
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <ConnectionFormDialog
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        editing={editing}
+        returnFocusTo={addBtnRef}
+        onSave={handleSave}
       />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Connection security guarantees</CardTitle>
-          <CardDescription>
-            Safeguards enforced once connection management unlocks.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs leading-[1.5] text-ink-secondary">
-            <li className="rounded-md border border-line bg-subtle p-3 space-y-1">
-              <span className="block font-medium text-ink">Encrypted credentials</span>
-              <span>Optional saved passwords encrypted with AES-GCM via external master key.</span>
-            </li>
-            <li className="rounded-md border border-line bg-subtle p-3 space-y-1">
-              <span className="block font-medium text-ink">Verified TLS</span>
-              <span>Certificate verification enabled by default; no permissive auth fallbacks.</span>
-            </li>
-            <li className="rounded-md border border-line bg-subtle p-3 space-y-1">
-              <span className="block font-medium text-ink">Outbound allowlists</span>
-              <span>Blocks loopback, cloud metadata, and unauthorized private hosts.</span>
-            </li>
-          </ul>
-        </CardContent>
-      </Card>
+      <ModalDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={deleteTarget ? `Delete “${deleteTarget.name}”?` : "Delete connection"}
+        description="Saved credentials and user grants for this connection profile will be permanently removed. Your target database server will not be altered."
+        size="sm"
+      >
+        <div className="space-y-4">
+          {deleteError ? (
+            <p role="alert" className="text-sm text-danger-fg">
+              {deleteError}
+            </p>
+          ) : null}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deleting ? "Deleting…" : "Delete connection"}
+            </Button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

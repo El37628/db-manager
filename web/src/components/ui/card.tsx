@@ -5,7 +5,7 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLElement>)
   return (
     <section
       className={cn(
-        "rounded-lg border border-line bg-surface text-ink",
+        "min-w-0 rounded-lg border border-line bg-surface text-ink",
         className,
       )}
       {...props}
@@ -16,7 +16,7 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLElement>)
 export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("flex flex-col gap-1 p-4 pb-3", className)}
+      className={cn("min-w-0 flex flex-col gap-1 p-4 pb-3", className)}
       {...props}
     />
   );
@@ -41,5 +41,5 @@ export function CardDescription({ className, ...props }: React.HTMLAttributes<HT
 }
 
 export function CardContent({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("p-4 pt-0", className)} {...props} />;
+  return <div className={cn("min-w-0 p-4 pt-0", className)} {...props} />;
 }

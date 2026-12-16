@@ -10,25 +10,35 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/db-manager/db-manager/internal/audit"
+	"github.com/db-manager/db-manager/internal/auth"
 	"github.com/db-manager/db-manager/internal/config"
+	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/httpapi"
+	"github.com/db-manager/db-manager/internal/policy"
+	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
 )
 
-// App encapsulates the configured server, internal SQLite store, and lifecycle state.
+// App encapsulates the configured server, internal SQLite store, target pool registry, and lifecycle state.
 type App struct {
-	cfg    config.Config
-	logger *slog.Logger
-	store  *storage.Store
-	repo   *storage.Repository
-	server *http.Server
+	cfg       config.Config
+	logger    *slog.Logger
+	store     *storage.Store
+	repo      *storage.Repository
+	authSvc   *auth.Service
+	connSvc   *connections.Service
+	poolReg   *connections.PoolRegistry
+	schemaSvc *schema.Service
+	auditRec  *audit.Recorder
+	server    *http.Server
 
 	mu        sync.RWMutex
 	listener  net.Listener
 	closeOnce sync.Once
 }
 
-// New initializes storage, migrations, and HTTP router wiring without binding a network socket yet.
+// New initializes storage, migrations, Phase 2 services, and HTTP router wiring without binding a network socket yet.
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS fs.FS) (*App, error) {
 	if logger == nil {
 		return nil, errors.New("logger is required")
@@ -38,17 +48,75 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		return nil, fmt.Errorf("initialize internal storage: %w", err)
 	}
 	repo := storage.NewRepository(store)
+	auditRec := audit.NewRecorder(repo, logger)
 
-	router, err := httpapi.NewRouter(httpapi.RouterOptions{
-		Logger:         logger,
-		ReadyChecker:   store,
-		StaticFS:       staticFS,
-		Version:        cfg.Version,
-		MaxBodyBytes:   cfg.MaxBodyBytes,
-		TrustedProxies: cfg.TrustedProxies,
-		AllowedOrigin:  cfg.AllowedOrigin,
+	authSvc, err := auth.NewService(auth.ServiceOptions{
+		Repo:             repo,
+		BootstrapSecret:  cfg.BootstrapSecret,
+		SessionTTL:       cfg.SessionTTL,
+		SessionIdleTTL:   cfg.SessionIdleTTL,
+		LoginMaxFailures: cfg.LoginMaxFailures,
 	})
 	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize auth service: %w", err)
+	}
+
+	netPolicy, err := policy.NewNetworkPolicy(policy.NetworkPolicyOptions{
+		AllowedHosts:  cfg.AllowedDBHosts,
+		AllowedCIDRs:  cfg.AllowedDBCIDRs,
+		AllowedPorts:  cfg.AllowedDBPorts,
+		AllowLoopback: cfg.AllowLoopbackDB,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize network policy: %w", err)
+	}
+
+	connSvc, err := connections.NewService(connections.ServiceOptions{
+		Repo:      repo,
+		NetPolicy: netPolicy,
+		MasterKey: cfg.MasterKey,
+		DataDir:   store.DataDir(),
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize connections service: %w", err)
+	}
+
+	poolReg := connections.NewPoolRegistry(connections.PoolRegistryOptions{
+		Service:       connSvc,
+		NetPolicy:     netPolicy,
+		MaxPerProfile: cfg.PoolMaxOpenPerProfile,
+		MaxGlobal:     cfg.PoolMaxGlobal,
+		IdleTTL:       cfg.PoolIdleTTL,
+	})
+
+	schemaSvc := schema.NewService(poolReg, cfg.SchemaCacheTTL, nil)
+	rateLimiter := auth.NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, nil)
+	cookiePolicy := httpapi.CookiePolicy{
+		Secure:     cfg.SecureCookies,
+		MaxAgeSecs: int(cfg.SessionTTL.Seconds()),
+	}
+
+	router, err := httpapi.NewRouter(httpapi.RouterOptions{
+		Logger:             logger,
+		ReadyChecker:       store,
+		StaticFS:           staticFS,
+		Version:            cfg.Version,
+		MaxBodyBytes:       cfg.MaxBodyBytes,
+		TrustedProxies:     cfg.TrustedProxies,
+		AllowedOrigin:      cfg.AllowedOrigin,
+		AuthService:        authSvc,
+		ConnectionsService: connSvc,
+		PoolRegistry:       poolReg,
+		SchemaService:      schemaSvc,
+		AuditRecorder:      auditRec,
+		CookiePolicy:       cookiePolicy,
+		RateLimiter:        rateLimiter,
+	})
+	if err != nil {
+		poolReg.CloseAll()
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize http router: %w", err)
 	}
@@ -63,11 +131,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 	}
 
 	return &App{
-		cfg:    cfg,
-		logger: logger,
-		store:  store,
-		repo:   repo,
-		server: srv,
+		cfg:       cfg,
+		logger:    logger,
+		store:     store,
+		repo:      repo,
+		authSvc:   authSvc,
+		connSvc:   connSvc,
+		poolReg:   poolReg,
+		schemaSvc: schemaSvc,
+		auditRec:  auditRec,
+		server:    srv,
 	}, nil
 }
 
@@ -131,7 +204,12 @@ func (a *App) Repository() *storage.Repository {
 	return a.repo
 }
 
-// Shutdown gracefully stops HTTP serving and closes internal storage.
+// PoolRegistry returns the managed database pool registry.
+func (a *App) PoolRegistry() *connections.PoolRegistry {
+	return a.poolReg
+}
+
+// Shutdown gracefully stops HTTP serving, closes managed target DB pools, and closes internal storage.
 func (a *App) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	a.closeOnce.Do(func() {
@@ -140,6 +218,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 			if err := a.server.Shutdown(ctx); err != nil {
 				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown http server: %w", err))
 			}
+		}
+		if a.poolReg != nil {
+			a.poolReg.CloseAll()
 		}
 		if a.store != nil {
 			if err := a.store.Close(); err != nil {

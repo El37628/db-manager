@@ -8,6 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/db-manager/db-manager/internal/audit"
+	"github.com/db-manager/db-manager/internal/auth"
+	"github.com/db-manager/db-manager/internal/connections"
+	"github.com/db-manager/db-manager/internal/schema"
+	"github.com/db-manager/db-manager/internal/storage"
 	"github.com/gin-gonic/gin"
 )
 
@@ -18,13 +23,20 @@ type ReadyChecker interface {
 
 // RouterOptions configures the HTTP API router and embedded static SPA handler.
 type RouterOptions struct {
-	Logger         *slog.Logger
-	ReadyChecker   ReadyChecker
-	StaticFS       fs.FS
-	Version        string
-	MaxBodyBytes   int64
-	TrustedProxies []string
-	AllowedOrigin  string
+	Logger             *slog.Logger
+	ReadyChecker       ReadyChecker
+	StaticFS           fs.FS
+	Version            string
+	MaxBodyBytes       int64
+	TrustedProxies     []string
+	AllowedOrigin      string
+	AuthService        *auth.Service
+	ConnectionsService *connections.Service
+	PoolRegistry       *connections.PoolRegistry
+	SchemaService      *schema.Service
+	AuditRecorder      *audit.Recorder
+	CookiePolicy       CookiePolicy
+	RateLimiter        *auth.IPRateLimiter
 }
 
 // NewRouter constructs the configured Gin engine.
@@ -50,15 +62,25 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 
 	version := opts.Version
 	if version == "" {
-		version = "0.1.0"
+		version = "0.2.0-dev"
+	}
+
+	deps := &phase2Deps{
+		authSvc:   opts.AuthService,
+		connSvc:   opts.ConnectionsService,
+		poolReg:   opts.PoolRegistry,
+		schemaSvc: opts.SchemaService,
+		auditRec:  opts.AuditRecorder,
+		cookies:   opts.CookiePolicy,
 	}
 
 	v1 := r.Group("/api/v1")
+	v1.Use(RateLimitMiddleware(opts.RateLimiter))
 	{
 		v1.GET("/health", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
-				"phase":   1,
+				"phase":   2,
 				"version": version,
 			})
 		})
@@ -81,6 +103,58 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 				"storage": "ok",
 			})
 		})
+
+		// Phase 2 authentication lifecycle (unauthenticated bootstrap/login protected by pre-auth CSRF + throttling).
+		if opts.AuthService != nil {
+			v1.GET("/auth/status", deps.handleAuthStatus)
+			v1.GET("/auth/csrf", deps.handleAuthCSRF)
+			v1.POST("/setup", RequirePreAuthCSRF(opts.CookiePolicy), deps.handleSetup)
+			v1.POST("/auth/login", RequirePreAuthCSRF(opts.CookiePolicy), deps.handleLogin)
+
+			authed := v1.Group("")
+			authed.Use(RequireAuth(opts.AuthService, opts.CookiePolicy))
+			{
+				authed.POST("/auth/logout", deps.handleLogout)
+				authed.GET("/auth/me", deps.handleMe)
+
+				if opts.ConnectionsService != nil {
+					authed.GET("/connections", deps.handleListConnections)
+					authed.GET("/connections/:id", deps.handleGetConnection)
+
+					adminOnly := authed.Group("")
+					adminOnly.Use(RequireRole(storage.RoleAdmin))
+					{
+						adminOnly.POST("/connections", deps.handleCreateConnection)
+						adminOnly.PATCH("/connections/:id", deps.handleUpdateConnection)
+						adminOnly.DELETE("/connections/:id", deps.handleDeleteConnection)
+						adminOnly.GET("/connections/:id/grants", deps.handleListGrants)
+						adminOnly.POST("/connections/:id/grants", deps.handleUpsertGrant)
+						adminOnly.DELETE("/connections/:id/grants/:userId", deps.handleDeleteGrant)
+					}
+				}
+
+				if opts.PoolRegistry != nil {
+					authed.POST("/connections/:id/check", deps.handleCheckConnection)
+				}
+
+				if opts.SchemaService != nil {
+					authed.GET("/connections/:id/schemas", deps.handleListSchemas)
+					authed.GET("/connections/:id/tables", deps.handleListTables)
+					authed.GET("/connections/:id/table-metadata", deps.handleTableMetadata)
+				}
+
+				adminUsers := authed.Group("")
+				adminUsers.Use(RequireRole(storage.RoleAdmin))
+				{
+					adminUsers.GET("/users", deps.handleListUsers)
+					adminUsers.POST("/users", deps.handleCreateUser)
+					adminUsers.PATCH("/users/:id", deps.handleUpdateUser)
+					if opts.AuditRecorder != nil {
+						adminUsers.GET("/audit", deps.handleListAudit)
+					}
+				}
+			}
+		}
 	}
 
 	// API paths must never fall back to SPA index.html.

@@ -1,44 +1,30 @@
-# Threat Model & Security Verification Checklist (Phase 1 Foundation)
+# Threat Model & Security Verification Checklist (Phase 2)
 
-**Scope:** Phase 1 HTTP boundary, internal SQLite state persistence, static SPA embedding, and container runtime. Target DB access, authentication, credentials, and mutations remain disabled in Phase 1 and are explicitly tracked as `TODO(security)` boundaries for Phases 2–6.
+**Scope:** Phase 1 HTTP/SQLite/SPA foundation plus Phase 2 authentication, RBAC, CSRF, encrypted credentials, outbound network policy, target DB pooling, TLS verification, and lazy schema discovery. Target data browsing, raw SQL, mutations, and import/export remain disabled until Phases 3–6.
 
 ---
 
 ## 1. Entry Points, Trust Boundaries & Assets
 
-| Entry Point / Boundary | Trust Level | Phase 1 Protections | Deferred Scope (`TODO(security)`) |
+| Entry Point / Boundary | Trust Level | Implemented Controls | Deferred Scope (`TODO(security)`) |
 |---|---|---|---|
-| Browser -> Go HTTP server (`/`, `/assets/*`) | Untrusted client | Strict CSP (`script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Permissions-Policy`, immutable asset caching, `no-cache` on `index.html`. | Phase 4 adds CSP worker directive strictly scoped for local Monaco workers (`worker-src 'self' blob:`) without CDN origins. |
-| Browser -> API (`/api/v1/health`, `/api/v1/ready`) | Untrusted client | Method allowlist (405 JSON on `TRACE`/`PUT`/etc.), `http.MaxBytesReader` body limit (413 JSON), `Cache-Control: no-store`, strict origin-only CORS (disabled by default), explicit API 404 (no HTML fallback), request ID tracing. | Phase 2 adds Argon2id bootstrap/login, `__Host-` `HttpOnly` `Secure` `SameSite=Lax` sessions, CSRF validation, and per-route rate limiting before exposing non-health endpoints. |
-| Go server -> Internal SQLite (`<APP_DATA_DIR>/app.db`) | Trusted boundary | `0700` private state directory, `0600` DB file, `ResolveUnderDir` trailing-separator traversal guard, parameterized `?` queries only, `PRAGMA foreign_keys = ON`, transactional migrations. | Phase 2 adds AES-GCM encrypted DB credentials backed by external `APP_MASTER_KEY_FILE`. |
-| Logging & Error Responses | Internal/operator | `slog` redaction filter strips `password`, `secret`, `token`, `authorization`, `cookie`, `dsn`, `master_key`; generic JSON error codes without stack traces or SQL strings. | Phase 2 adds structured `audit_events` recording actor/connection/operation without storing raw SQL/row secrets. |
-| Container Runtime | Host/Docker boundary | Multi-stage build, non-root UID/GID `10001`, no Node.js runtime, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback host port `127.0.0.1:8080`. | Phase 8 performs full SBOM, vulnerability scan, and container hardening audit. |
+| Auth bootstrap & login (`/api/v1/setup`, `/api/v1/auth/*`) | Untrusted client | One-time `APP_BOOTSTRAP_SECRET` (`subtle.ConstantTimeCompare`), Argon2id (`64 MiB`, `t=3`, `p=2`), dummy Argon2id timing protection, bounded sliding-window login throttling, per-IP token-bucket rate limiter, 12–128 char password policy. | `TODO(security)`: Optional OAuth/OIDC, MFA, and leaked-password corpus checking in future hardening. |
+| Sessions & CSRF | Untrusted browser | OS-random 256-bit tokens stored as SHA-256 hashes in SQLite, `__Host-` `HttpOnly` `Secure` `SameSite=Lax` cookies under HTTPS (`APP_SECURE_COOKIES`), idle + absolute expiry, periodic rotation, `LogoutAll` revoking all user sessions, double-submit + server-hash CSRF validation on all mutations. | `TODO(security)`: `APP_SECURE_COOKIES=false` fallback is strictly for local `127.0.0.1` HTTP dev/tests. |
+| Saved DB Credentials (`connection_profiles`) | Admin input -> SQLite | Optional passwords encrypted with AES-256-GCM + unique 12-byte random nonces + AAD (`id|dialect|host`) using 32-byte mounted `APP_MASTER_KEY_FILE`/`APP_MASTER_KEY`; fails closed if key missing; never returned in API JSON or logged. | `TODO(security)`: Key rotation command & multi-version key keyring in Phase 8. |
+| Outbound Target DB Connections (`policy.NetworkPolicy` + `mysql.OpenDB`) | Admin config -> Network | Host/port/CIDR allowlist, resolves DNS via `LookupIPAddr` and dials validated IP directly via `DialFunc` (prevents DNS rebinding), unconditionally blocks `0.0.0.0`, multicast, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, blocks loopback unless `APP_ALLOW_LOOPBACK_DB=true`, requires explicit policy for RFC1918 private networks. | `TODO(security)`: Container-level egress firewall policies documented in Phase 8. |
+| Target DB TLS & Driver | Network -> MySQL/MariaDB | `verify_full` (Min TLS 1.2 + CA + hostname) default; `verify_ca` (Min TLS 1.2 + CA verification without hostname check); `preferred` opt-in only; `multiStatements=false`, `interpolateParams=false`, `AllowAllFiles=false`, CA path contained via `storage.ResolveUnderDir` inside `certs/`. | Phase 5 adds separate write-mode DB identity pools. |
+| Authorization & Schema Cache | Authenticated users | Admin-only profile/user/grant/audit endpoints; viewers/operators scoped strictly to `connection_grants`; schema TTL cache keyed by `(connectionID, actorUserID, ...)` preventing cross-user privilege leakage. | Phase 3 adds browse/keyset cursor signing; Phase 4/5 add SQL & write authorization. |
+| Audit Trail (`audit_events`) | Internal SQLite | Records `request_id`, `actor_user_id`, `connection_id`, `database_name`, `operation_category`, `status`, `duration_ms` without storing passwords, tokens, SQL text, or cell values. | Phase 8 covers external log shipping and retention rotation. |
 
 ---
 
-## 2. Threat Scenarios Covered in Phase 1
+## 2. Phase 2 Security Verification Checklist
 
-1. **XSS / Script Injection via SPA or Headers:**
-   - *Mitigation:* Zero `dangerouslySetInnerHTML`, `innerHTML`, `eval`, or inline `<script>`/`<style>` in `web/index.html` and React components; React auto-escaping everywhere; strict CSP blocks inline scripts and remote origins.
-2. **Clickjacking & MIME Sniffing:**
-   - *Mitigation:* `X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`.
-3. **Path Traversal / Prefix Bypass in State Directory:**
-   - *Mitigation:* `storage.ResolveUnderDir` rejects `..`, absolute subpaths, and sibling prefix bypasses (`/data-evil` vs `/data/`) via `cleanBase + filepath.Separator`.
-4. **SQL Injection in Internal Storage:**
-   - *Mitigation:* All SQLite repository queries use static SQL strings with `?` positional parameters.
-5. **Sensitive Error / Secret Disclosure in Logs or API:**
-   - *Mitigation:* Structured logger redacts secret keys; API errors return sanitized `ErrorCode` + `request_id`; `/api/v1/health` and `/api/v1/ready` expose only non-secret status booleans.
-6. **Oversized Request DoS / Unsupported HTTP Verbs:**
-   - *Mitigation:* `BodyLimitMiddleware` caps body reads via `http.MaxBytesReader` (default 1 MiB); `MethodAllowlistMiddleware` blocks `TRACE`, `CONNECT`, `PUT`, etc.
-
----
-
-## 3. Mandatory Security Verification Plan (Executed in Phase 1 Gate)
-
-- Verify HTTP headers on `/`, `/api/v1/health`, and `/api/v1/ready` confirm strict CSP (no `unsafe-inline`, no `unsafe-eval`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Permissions-Policy`, and `Cache-Control: no-store` on `/api/*`.
-- Verify `/api/v1/nonexistent` returns JSON `404` (never `index.html`).
-- Verify `TRACE /api/v1/health` returns JSON `405`.
-- Verify oversized payload triggers `413 payload_too_large`.
-- Verify `ResolveUnderDir` unit tests fail closed on `../`, absolute paths, and sibling prefix collisions.
-- Verify static code scan finds zero `dangerouslySetInnerHTML`, `innerHTML`, `alert(`, `confirm(`, `prompt(`, `localStorage` auth tokens, SQL concatenation, or `0.0.0.0` listeners in Go/Vitest test files.
-- Verify Docker runtime image contains no `node` binary and runs as non-root UID `10001`.
+- Confirm unauthenticated calls to `/api/v1/connections*`, `/api/v1/users*`, `/api/v1/audit` return `401 unauthorized`.
+- Confirm missing/mismatched `X-CSRF-Token` fails closed (`403`) on `POST /setup`, `POST /auth/login`, `POST /auth/logout`, and `POST/PATCH/DELETE /connections*`.
+- Confirm `viewer` / `operator` cannot access admin endpoints (`403`) or non-granted connections (`403`).
+- Confirm connection JSON payloads and `slog` output never contain plaintext passwords, hashes, session tokens, or raw SQL errors.
+- Confirm `NetworkPolicy` blocks `169.254.169.254`, `fe80::1`, default loopback, private ranges outside allowlist, and unauthorized ports.
+- Confirm `verify_full` rejects non-TLS / untrusted-cert MySQL/MariaDB connections safely.
+- Confirm `DeactivateUser` and `LogoutAll` revoke all active sessions immediately.
+- Confirm strict CSP (`script-src 'self'; style-src 'self'; font-src 'self'`) passes in Chromium with zero violations.

@@ -9,6 +9,113 @@ export interface ReadinessResponse {
   storage: "ok";
 }
 
+export interface UserView {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "admin" | "operator" | "viewer";
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuthStatusResponse {
+  bootstrapped: boolean;
+}
+
+export interface AuthSessionResponse {
+  user: UserView;
+  csrf_token?: string;
+}
+
+export interface ConnectionProfileView {
+  id: string;
+  name: string;
+  dialect: "mysql" | "mariadb";
+  host: string;
+  port: number;
+  default_database: string;
+  tls_mode: "verify_full" | "verify_ca" | "preferred";
+  ssl_ca_path: string;
+  username: string;
+  has_saved_password: boolean;
+  read_only: boolean;
+  is_production: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConnectionDiagnostic {
+  status: string;
+  dialect: "mysql" | "mariadb";
+  version: string;
+  latency_ms: number;
+  capabilities: {
+    Dialect: string;
+    Version: string;
+    SupportsMaxExecutionTime: boolean;
+    SupportsKillQuery: boolean;
+    SupportsEstimatedRowCount: boolean;
+    SupportsTransactionalDDL: boolean;
+  };
+}
+
+export interface SchemaInfo {
+  name: string;
+  default_charset: string;
+  default_collation: string;
+}
+
+export interface TableSummary {
+  name: string;
+  type: string;
+  engine: string;
+  estimated_rows: number | null;
+  row_count_exact: boolean;
+  data_bytes: number;
+  index_bytes: number;
+  collation: string;
+  comment: string;
+}
+
+export interface ColumnInfo {
+  ordinal: number;
+  name: string;
+  column_type: string;
+  data_type: string;
+  nullable: boolean;
+  default_value: string | null;
+  key: string;
+  extra: string;
+  collation: string;
+  comment: string;
+}
+
+export interface IndexInfo {
+  name: string;
+  is_primary: boolean;
+  is_unique: boolean;
+  index_type: string;
+  columns: string[];
+}
+
+export interface ForeignKeyInfo {
+  name: string;
+  columns: string[];
+  referenced_schema: string;
+  referenced_table: string;
+  referenced_columns: string[];
+  update_rule: string;
+  delete_rule: string;
+}
+
+export interface TableMetadata {
+  schema: string;
+  table: TableSummary;
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreign_keys: ForeignKeyInfo[];
+}
+
 export interface ApiErrorDetail {
   code: string;
   message: string;
@@ -29,14 +136,63 @@ export class ApiClientError extends Error {
   }
 }
 
-async function requestJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
+let inMemoryCSRFToken = "";
+
+export function resetCSRFToken(): void {
+  inMemoryCSRFToken = "";
+}
+
+function readCSRFCookie(): string {
+  if (typeof document === "undefined") {
+    return "";
+  }
+  const pairs = document.cookie.split(";");
+  for (const part of pairs) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith("__Host-dbm_csrf=")) {
+      return decodeURIComponent(trimmed.slice("__Host-dbm_csrf=".length));
+    }
+    if (trimmed.startsWith("dbm_csrf=")) {
+      return decodeURIComponent(trimmed.slice("dbm_csrf=".length));
+    }
+  }
+  return "";
+}
+
+async function ensureCSRFToken(signal?: AbortSignal): Promise<string> {
+  const fromCookie = readCSRFCookie();
+  if (fromCookie) {
+    inMemoryCSRFToken = fromCookie;
+    return fromCookie;
+  }
+  if (inMemoryCSRFToken) {
+    return inMemoryCSRFToken;
+  }
+  const res = await requestJSON<{ csrf_token: string }>("/api/v1/auth/csrf", { method: "GET", signal });
+  inMemoryCSRFToken = res.csrf_token;
+  return inMemoryCSRFToken;
+}
+
+async function requestJSON<T>(
+  url: string,
+  options?: { method?: string; body?: unknown; signal?: AbortSignal },
+): Promise<T> {
+  const method = options?.method ?? "GET";
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+
+  if (method !== "GET" && method !== "HEAD") {
+    headers["Content-Type"] = "application/json";
+    headers["X-CSRF-Token"] = await ensureCSRFToken(options?.signal);
+  }
+
   const response = await fetch(url, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-    },
+    method,
+    headers,
+    body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
     credentials: "same-origin",
-    signal,
+    signal: options?.signal,
   });
 
   const contentType = response.headers.get("content-type") ?? "";
@@ -61,13 +217,160 @@ async function requestJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
     );
   }
 
-  return (await response.json()) as T;
+  const data = (await response.json()) as T;
+  if (data && typeof data === "object" && "csrf_token" in data) {
+    const tok = (data as { csrf_token?: unknown }).csrf_token;
+    if (typeof tok === "string" && tok !== "") {
+      inMemoryCSRFToken = tok;
+    }
+  }
+  return data;
 }
 
 export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  return requestJSON<HealthResponse>("/api/v1/health", signal);
+  return requestJSON<HealthResponse>("/api/v1/health", { signal });
 }
 
 export function fetchReadiness(signal?: AbortSignal): Promise<ReadinessResponse> {
-  return requestJSON<ReadinessResponse>("/api/v1/ready", signal);
+  return requestJSON<ReadinessResponse>("/api/v1/ready", { signal });
+}
+
+export function fetchAuthStatus(signal?: AbortSignal): Promise<AuthStatusResponse> {
+  return requestJSON<AuthStatusResponse>("/api/v1/auth/status", { signal });
+}
+
+export function fetchCurrentUser(signal?: AbortSignal): Promise<AuthSessionResponse> {
+  return requestJSON<AuthSessionResponse>("/api/v1/auth/me", { signal });
+}
+
+export function setupAdmin(payload: {
+  bootstrap_secret: string;
+  username: string;
+  display_name: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  return requestJSON<AuthSessionResponse>("/api/v1/setup", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function loginUser(payload: {
+  username: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  return requestJSON<AuthSessionResponse>("/api/v1/auth/login", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function logoutUser(): Promise<void> {
+  await requestJSON<{ status: string }>("/api/v1/auth/logout", { method: "POST" });
+  resetCSRFToken();
+}
+
+export async function fetchConnections(signal?: AbortSignal): Promise<ConnectionProfileView[]> {
+  const data = await requestJSON<{ connections: ConnectionProfileView[] }>("/api/v1/connections", {
+    signal,
+  });
+  return data.connections;
+}
+
+export interface SaveConnectionPayload {
+  name: string;
+  dialect: "mysql" | "mariadb";
+  host: string;
+  port: number;
+  default_database: string;
+  tls_mode: "verify_full" | "verify_ca" | "preferred";
+  ssl_ca_path?: string;
+  username: string;
+  password?: string;
+  clear_password?: boolean;
+  read_only: boolean;
+  is_production: boolean;
+}
+
+export async function createConnection(
+  payload: SaveConnectionPayload,
+): Promise<ConnectionProfileView> {
+  const data = await requestJSON<{ connection: ConnectionProfileView }>("/api/v1/connections", {
+    method: "POST",
+    body: payload,
+  });
+  return data.connection;
+}
+
+export async function updateConnection(
+  id: string,
+  payload: Partial<SaveConnectionPayload>,
+): Promise<ConnectionProfileView> {
+  const data = await requestJSON<{ connection: ConnectionProfileView }>(
+    `/api/v1/connections/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+  return data.connection;
+}
+
+export async function deleteConnection(id: string): Promise<void> {
+  await requestJSON<{ status: string }>(`/api/v1/connections/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function checkConnection(id: string): Promise<ConnectionDiagnostic> {
+  const data = await requestJSON<{ diagnostic: ConnectionDiagnostic }>(
+    `/api/v1/connections/${encodeURIComponent(id)}/check`,
+    { method: "POST" },
+  );
+  return data.diagnostic;
+}
+
+export async function fetchSchemas(
+  connectionId: string,
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<{ schemas: SchemaInfo[]; cached: boolean }> {
+  const suffix = refresh ? "?refresh=true" : "";
+  return requestJSON<{ schemas: SchemaInfo[]; cached: boolean }>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/schemas${suffix}`,
+    { signal },
+  );
+}
+
+export async function fetchTables(
+  connectionId: string,
+  schemaName: string,
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<{ schema: string; tables: TableSummary[]; cached: boolean }> {
+  const params = new URLSearchParams({ schema: schemaName });
+  if (refresh) {
+    params.set("refresh", "true");
+  }
+  return requestJSON<{ schema: string; tables: TableSummary[]; cached: boolean }>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/tables?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function fetchTableMetadata(
+  connectionId: string,
+  schemaName: string,
+  tableName: string,
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<{ metadata: TableMetadata; cached: boolean }> {
+  const params = new URLSearchParams({ schema: schemaName, table: tableName });
+  if (refresh) {
+    params.set("refresh", "true");
+  }
+  return requestJSON<{ metadata: TableMetadata; cached: boolean }>(
+    `/api/v1/connections/${encodeURIComponent(connectionId)}/table-metadata?${params.toString()}`,
+    { signal },
+  );
 }

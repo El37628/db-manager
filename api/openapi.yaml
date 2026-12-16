@@ -1,12 +1,12 @@
 openapi: 3.1.0
 info:
   title: DB Manager API
-  version: 0.1.0
+  version: 0.2.0
   description: >
     Self-hosted MySQL/MariaDB administration API.
-    Phase 1 exposes unauthenticated minimal liveness and readiness endpoints only;
-    authenticated connection, explorer, browse, query, write, job, and admin routes
-    activate across Phases 2 through 6.
+    Phase 2 activates authentication, CSRF protection, encrypted connection profiles,
+    bounded connection pooling, and privileges-aware schema discovery.
+    Raw SQL execution, row writes, and background jobs remain disabled until Phases 3–6.
 servers:
   - url: /api/v1
     description: Same-origin API prefix
@@ -15,7 +15,6 @@ paths:
     get:
       summary: Process liveness check
       operationId: getHealth
-      description: Returns minimal process liveness without revealing secrets or internal paths.
       responses:
         "200":
           description: Process is alive
@@ -27,7 +26,6 @@ paths:
     get:
       summary: Internal storage readiness check
       operationId: getReady
-      description: Verifies internal SQLite storage responds within timeout.
       responses:
         "200":
           description: Service is ready
@@ -41,6 +39,286 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /auth/status:
+    get:
+      summary: Check whether initial administrator setup is complete
+      operationId: getAuthStatus
+      responses:
+        "200":
+          description: Bootstrap status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bootstrapped]
+                properties:
+                  bootstrapped:
+                    type: boolean
+  /auth/csrf:
+    get:
+      summary: Issue double-submit CSRF cookie and token
+      operationId: getAuthCSRF
+      responses:
+        "200":
+          description: CSRF token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [csrf_token]
+                properties:
+                  csrf_token:
+                    type: string
+  /setup:
+    post:
+      summary: Bootstrap initial administrator using one-time secret
+      operationId: postSetup
+      responses:
+        "201":
+          description: Administrator created and signed in
+        "403":
+          description: Invalid bootstrap secret or CSRF token
+        "409":
+          description: Already bootstrapped
+  /auth/login:
+    post:
+      summary: Sign in with username and password
+      operationId: postLogin
+      responses:
+        "200":
+          description: Authenticated
+        "401":
+          description: Invalid credentials
+        "429":
+          description: Login rate limit exceeded
+  /auth/logout:
+    post:
+      summary: Revoke all active sessions for current user
+      operationId: postLogout
+      responses:
+        "200":
+          description: Signed out
+  /auth/me:
+    get:
+      summary: Get current authenticated user profile
+      operationId: getMe
+      responses:
+        "200":
+          description: Current actor
+        "401":
+          description: Unauthenticated
+  /connections:
+    get:
+      summary: List authorized connection profiles (without secrets)
+      operationId: listConnections
+      responses:
+        "200":
+          description: Connection list
+    post:
+      summary: Create connection profile (admin-only)
+      operationId: createConnection
+      responses:
+        "201":
+          description: Created
+        "403":
+          description: Forbidden
+  /connections/{id}:
+    get:
+      summary: Get authorized connection profile
+      operationId: getConnection
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Connection profile
+    patch:
+      summary: Update connection profile (admin-only)
+      operationId: updateConnection
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Updated
+    delete:
+      summary: Delete connection profile (admin-only)
+      operationId: deleteConnection
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deleted
+  /connections/{id}/check:
+    post:
+      summary: Run live connectivity and dialect diagnostics
+      operationId: checkConnection
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Diagnostic details
+  /connections/{id}/schemas:
+    get:
+      summary: List accessible schemas without scanning table rows
+      operationId: listSchemas
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: refresh
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Accessible schemas
+  /connections/{id}/tables:
+    get:
+      summary: List tables and views with estimated row counts
+      operationId: listTables
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: schema
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: refresh
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Table summaries
+  /connections/{id}/table-metadata:
+    get:
+      summary: Inspect columns, indexes, and foreign keys for one table or view
+      operationId: getTableMetadata
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: schema
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: table
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: refresh
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Table structure metadata
+  /connections/{id}/grants:
+    get:
+      summary: List user grants for connection (admin-only)
+      operationId: listGrants
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Grants list
+    post:
+      summary: Grant user access to connection (admin-only)
+      operationId: upsertGrant
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Grant saved
+  /connections/{id}/grants/{userId}:
+    delete:
+      summary: Revoke user grant for connection (admin-only)
+      operationId: deleteGrant
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Grant revoked
+  /users:
+    get:
+      summary: List application users (admin-only)
+      operationId: listUsers
+      responses:
+        "200":
+          description: Users list
+    post:
+      summary: Create application user (admin-only)
+      operationId: createUser
+      responses:
+        "201":
+          description: User created
+  /users/{id}:
+    patch:
+      summary: Update user role or active status (admin-only)
+      operationId: updateUser
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: User updated
+  /audit:
+    get:
+      summary: List recent metadata-only audit events (admin-only)
+      operationId: listAuditEvents
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Audit events
 components:
   schemas:
     HealthResponse:
@@ -52,10 +330,10 @@ components:
           enum: [ok]
         phase:
           type: integer
-          example: 1
+          example: 2
         version:
           type: string
-          example: 0.1.0
+          example: 0.2.0-dev
     ReadinessResponse:
       type: object
       required: [status, storage]
@@ -76,19 +354,6 @@ components:
           properties:
             code:
               type: string
-              enum:
-                - bad_request
-                - not_found
-                - method_not_allowed
-                - payload_too_large
-                - permission_denied
-                - query_timeout
-                - result_limit
-                - stale_row
-                - unsupported_feature
-                - connection_unavailable
-                - service_unavailable
-                - internal_error
             message:
               type: string
             request_id:

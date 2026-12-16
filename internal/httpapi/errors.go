@@ -11,9 +11,12 @@ type ErrorCode string
 
 const (
 	ErrBadRequest            ErrorCode = "bad_request"
+	ErrUnauthorized          ErrorCode = "unauthorized"
 	ErrNotFound              ErrorCode = "not_found"
 	ErrMethodNotAllowed      ErrorCode = "method_not_allowed"
+	ErrConflict              ErrorCode = "conflict"
 	ErrPayloadTooLarge       ErrorCode = "payload_too_large"
+	ErrRateLimited           ErrorCode = "rate_limited"
 	ErrPermissionDenied      ErrorCode = "permission_denied"
 	ErrQueryTimeout          ErrorCode = "query_timeout"
 	ErrResultLimit           ErrorCode = "result_limit"

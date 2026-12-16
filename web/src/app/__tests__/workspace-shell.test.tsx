@@ -4,8 +4,82 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "@/app/App";
+import { resetCSRFToken } from "@/lib/api/client";
 import { createAppQueryClient } from "@/lib/api/queries";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+
+const ADMIN_USER = {
+  id: "u-admin",
+  username: "admin",
+  display_name: "Administrator",
+  role: "admin",
+  is_active: true,
+  created_at: "2026-12-16T00:00:00Z",
+};
+
+function mockAuthenticatedShell(readyShouldFail = false) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.endsWith("/api/v1/auth/status")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ bootstrapped: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    if (url.endsWith("/api/v1/auth/me")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ user: ADMIN_USER }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    if (url.endsWith("/api/v1/connections")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ connections: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    if (url.endsWith("/api/v1/health")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ status: "ok", phase: 2, version: "0.2.0-dev" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    if (url.endsWith("/api/v1/ready")) {
+      if (readyShouldFail) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: "service_unavailable",
+                message: "internal storage is unavailable",
+                request_id: "req-err-503",
+              },
+            }),
+            {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ status: "ready", storage: "ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
+  });
+}
 
 function renderShell(initialEntries: string[] = ["/"]) {
   const queryClient = createAppQueryClient({ retry: false });
@@ -20,45 +94,30 @@ function renderShell(initialEntries: string[] = ["/"]) {
 
 describe("Workspace shell", () => {
   beforeEach(() => {
+    resetCSRFToken();
     useWorkspaceStore.setState({
       themePreference: "light",
       resolvedTheme: "light",
       density: "comfortable",
       sidebarCollapsed: false,
       mobileNavOpen: false,
+      activeConnectionId: null,
+      expandedSchemas: {},
       liveAnnouncement: "",
     });
 
-    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/api/v1/health")) {
-        return Promise.resolve(
-          new Response(JSON.stringify({ status: "ok", phase: 1, version: "0.1.0" }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-        );
-      }
-      if (url.endsWith("/api/v1/ready")) {
-        return Promise.resolve(
-          new Response(JSON.stringify({ status: "ready", storage: "ok" }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-        );
-      }
-      return Promise.resolve(new Response("Not Found", { status: 404 }));
-    });
+    mockAuthenticatedShell(false);
   });
 
   afterEach(() => {
+    resetCSRFToken();
     vi.restoreAllMocks();
   });
 
   it("renders skip link, readiness status, and workspace overview", async () => {
     renderShell(["/"]);
 
-    const skipLink = screen.getByRole("link", { name: "Skip to main content" });
+    const skipLink = await screen.findByRole("link", { name: "Skip to main content" });
     expect(skipLink).toHaveAttribute("href", "#main-content");
 
     expect(screen.getByRole("heading", { level: 1, name: "Database workspace" })).toBeInTheDocument();
@@ -71,7 +130,7 @@ describe("Workspace shell", () => {
     const user = userEvent.setup();
     renderShell(["/"]);
 
-    const toggleBtn = screen.getByRole("button", { name: "Switch to dark theme" });
+    const toggleBtn = await screen.findByRole("button", { name: "Switch to dark theme" });
     await user.click(toggleBtn);
 
     expect(document.documentElement.classList.contains("dark")).toBe(true);
@@ -82,11 +141,11 @@ describe("Workspace shell", () => {
     const user = userEvent.setup();
     renderShell(["/"]);
 
-    const overviewTab = screen.getByRole("tab", { name: "Workspace" });
+    const overviewTab = await screen.findByRole("tab", { name: "Workspace" });
     overviewTab.focus();
     await user.keyboard("{ArrowRight}");
 
-    expect(screen.getByRole("heading", { level: 1, name: "Connections" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Connections" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Connections" })).toHaveAttribute("aria-selected", "true");
     expect(document.title).toBe("Connections — DB Manager");
   });
@@ -95,7 +154,7 @@ describe("Workspace shell", () => {
     const user = userEvent.setup();
     renderShell(["/"]);
 
-    const filterInput = screen.getByLabelText("Filter views");
+    const filterInput = await screen.findByLabelText("Filter views");
     await user.type(filterInput, "nomatch");
 
     expect(screen.getByText(/No views match/i)).toBeInTheDocument();
@@ -107,7 +166,7 @@ describe("Workspace shell", () => {
     const user = userEvent.setup();
     renderShell(["/settings"]);
 
-    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: /Dark/i }));
     expect(document.documentElement.classList.contains("dark")).toBe(true);
 
@@ -116,32 +175,7 @@ describe("Workspace shell", () => {
   });
 
   it("shows actionable error panel with request ID when readiness fails", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/api/v1/health")) {
-        return Promise.resolve(
-          new Response(JSON.stringify({ status: "ok", phase: 1, version: "0.1.0" }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-        );
-      }
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            error: {
-              code: "service_unavailable",
-              message: "internal storage is unavailable",
-              request_id: "req-err-503",
-            },
-          }),
-          {
-            status: 503,
-            headers: { "Content-Type": "application/json" },
-          },
-        ),
-      );
-    });
+    mockAuthenticatedShell(true);
 
     renderShell(["/"]);
 

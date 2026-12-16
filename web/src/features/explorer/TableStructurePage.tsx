@@ -1,0 +1,335 @@
+import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Eye, KeyRound, RefreshCw, Table2 } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ErrorState, LoadingState } from "@/components/ui/state-panel";
+import { ApiClientError, fetchTableMetadata } from "@/lib/api/client";
+import { useDocumentTitle, useTableMetadataQuery } from "@/lib/api/queries";
+import { formatBytes, formatNumber } from "@/lib/formatters/format";
+import { useWorkspaceStore } from "@/stores/workspace-store";
+
+export function TableStructurePage() {
+  const { connectionId, schema, table } = useParams();
+  const queryClient = useQueryClient();
+  const density = useWorkspaceStore((s) => s.density);
+  const setActiveConnectionId = useWorkspaceStore((s) => s.setActiveConnectionId);
+  const announce = useWorkspaceStore((s) => s.announce);
+
+  const [refreshing, setRefreshing] = React.useState(false);
+
+  React.useEffect(() => {
+    if (connectionId) {
+      setActiveConnectionId(connectionId);
+    }
+  }, [connectionId, setActiveConnectionId]);
+
+  useDocumentTitle(table ? `${table} — Structure` : "Table structure");
+
+  const metaQuery = useTableMetadataQuery(connectionId, schema, table);
+
+  const handleRefresh = async () => {
+    if (!connectionId || !schema || !table) {
+      return;
+    }
+    setRefreshing(true);
+    try {
+      const fresh = await fetchTableMetadata(connectionId, schema, table, true);
+      queryClient.setQueryData(
+        ["explorer", connectionId, "table-meta", schema, table],
+        fresh,
+      );
+      announce(`Refreshed metadata for ${schema}.${table}`);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  if (metaQuery.isPending) {
+    return <LoadingState label="Loading table structure metadata…" />;
+  }
+
+  if (metaQuery.isError) {
+    return (
+      <ErrorState
+        title="Unable to inspect table structure"
+        description={
+          metaQuery.error instanceof ApiClientError
+            ? metaQuery.error.message
+            : "Failed to query table metadata from the database."
+        }
+        requestId={
+          metaQuery.error instanceof ApiClientError ? metaQuery.error.requestId : undefined
+        }
+        onRetry={() => void metaQuery.refetch()}
+      />
+    );
+  }
+
+  const meta = metaQuery.data.metadata;
+  const isView = meta.table.type.toUpperCase().includes("VIEW");
+
+  return (
+    <div className={density === "compact" ? "space-y-4" : "space-y-6"}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1.5">
+          <Link
+            to="/connections"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-fg hover:underline"
+          >
+            <ArrowLeft className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+            <span>Back to connections</span>
+          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-[1.375rem] font-semibold leading-[1.25] tracking-[-0.015em] text-ink [overflow-wrap:anywhere]">
+              <bdi>{meta.schema}</bdi>.<bdi>{meta.table.name}</bdi>
+            </h1>
+            <Badge tone="neutral">
+              {isView ? (
+                <Eye className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <Table2 className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              )}
+              <span>{isView ? "View" : "Base table"}</span>
+            </Badge>
+          </div>
+          {meta.table.comment ? (
+            <p className="text-sm text-ink-secondary max-w-[68ch]">
+              <bdi>{meta.table.comment}</bdi>
+            </p>
+          ) : null}
+        </div>
+
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={refreshing}
+          onClick={() => void handleRefresh()}
+        >
+          <RefreshCw
+            className={refreshing ? "size-3.5 shrink-0 animate-spin" : "size-3.5 shrink-0"}
+            strokeWidth={1.5}
+            aria-hidden="true"
+          />
+          Refresh metadata
+        </Button>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Storage & row estimate</CardTitle>
+          <CardDescription>
+            Metadata comes from information_schema without running exact COUNT(*) table scans.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid grid-cols-2 gap-3 rounded-md border border-line bg-subtle p-3 sm:grid-cols-5">
+            <div className="min-w-0 space-y-1">
+              <dt className="text-xs text-ink-secondary">Engine</dt>
+              <dd className="font-mono text-sm font-medium text-ink">
+                {meta.table.engine || "—"}
+              </dd>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <dt className="text-xs text-ink-secondary">Collation</dt>
+              <dd className="font-mono text-sm font-medium text-ink [overflow-wrap:anywhere]">
+                {meta.table.collation || "—"}
+              </dd>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <dt className="flex items-center gap-1.5 text-xs text-ink-secondary">
+                <span>Rows</span>
+                <Badge tone="info">Estimated</Badge>
+              </dt>
+              <dd className="font-mono text-sm font-medium text-ink tabular-nums">
+                {meta.table.estimated_rows !== null
+                  ? formatNumber(meta.table.estimated_rows)
+                  : "Not reported"}
+              </dd>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <dt className="text-xs text-ink-secondary">Data size</dt>
+              <dd className="font-mono text-sm font-medium text-ink tabular-nums">
+                {formatBytes(meta.table.data_bytes)}
+              </dd>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <dt className="text-xs text-ink-secondary">Index size</dt>
+              <dd className="font-mono text-sm font-medium text-ink tabular-nums">
+                {formatBytes(meta.table.index_bytes)}
+              </dd>
+            </div>
+          </dl>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Columns</CardTitle>
+          <CardDescription>
+            {formatNumber(meta.columns.length)} defined columns ordered by ordinal position.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Columns"
+            className="w-full max-w-full overflow-x-auto rounded-md border border-line"
+          >
+            <table className="w-full border-collapse text-start text-xs">
+              <thead className="bg-subtle text-ink-secondary border-b border-line">
+                <tr>
+                  <th scope="col" className="px-3 py-2 text-start font-medium">#</th>
+                  <th scope="col" className="px-3 py-2 text-start font-medium">Name</th>
+                  <th scope="col" className="px-3 py-2 text-start font-medium">Type</th>
+                  <th scope="col" className="px-3 py-2 text-start font-medium">Nullability</th>
+                  <th scope="col" className="px-3 py-2 text-start font-medium">Default</th>
+                  <th scope="col" className="px-3 py-2 text-start font-medium">Key & extra</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {meta.columns.map((col) => (
+                  <tr key={col.ordinal} className="hover:bg-hover">
+                    <td className="px-3 py-2 font-mono text-ink-muted tabular-nums">
+                      {col.ordinal}
+                    </td>
+                    <td className="px-3 py-2 font-mono font-medium text-ink">
+                      <bdi>{col.name}</bdi>
+                    </td>
+                    <td className="px-3 py-2 font-mono text-ink-secondary">
+                      <bdi>{col.column_type}</bdi>
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge tone={col.nullable ? "neutral" : "info"}>
+                        <span>{col.nullable ? "NULL" : "NOT NULL"}</span>
+                      </Badge>
+                    </td>
+                    <td className="px-3 py-2 font-mono text-ink-secondary">
+                      {col.default_value === null ? (
+                        <span className="text-ink-muted italic">NULL</span>
+                      ) : (
+                        <bdi>{col.default_value}</bdi>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-ink-secondary">
+                      {[col.key, col.extra].filter(Boolean).join(" ") || "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Indexes & keys</CardTitle>
+            <CardDescription>
+              Primary and secondary index definitions used by query planning.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {meta.indexes.length === 0 ? (
+              <p className="text-sm text-ink-secondary">No indexes defined on this object.</p>
+            ) : (
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Indexes and keys"
+                className="w-full max-w-full overflow-x-auto rounded-md border border-line"
+              >
+                <table className="w-full border-collapse text-start text-xs">
+                  <thead className="bg-subtle text-ink-secondary border-b border-line">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 text-start font-medium">Name</th>
+                      <th scope="col" className="px-3 py-2 text-start font-medium">Scope</th>
+                      <th scope="col" className="px-3 py-2 text-start font-medium">Columns</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {meta.indexes.map((idx) => (
+                      <tr key={idx.name}>
+                        <td className="px-3 py-2 font-mono font-medium text-ink">
+                          <span className="inline-flex items-center gap-1.5">
+                            {idx.is_primary ? (
+                              <KeyRound className="size-3.5 shrink-0 text-accent-fg" strokeWidth={1.5} aria-hidden="true" />
+                            ) : null}
+                            <bdi>{idx.name}</bdi>
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge tone={idx.is_primary ? "info" : idx.is_unique ? "success" : "neutral"}>
+                            <span>
+                              {idx.is_primary ? "Primary" : idx.is_unique ? "Unique" : idx.index_type || "Index"}
+                            </span>
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-ink-secondary">
+                          <bdi>{idx.columns.join(", ")}</bdi>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Foreign keys</CardTitle>
+            <CardDescription>
+              Referential integrity constraints across tables.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {meta.foreign_keys.length === 0 ? (
+              <p className="text-sm text-ink-secondary">No foreign keys defined on this object.</p>
+            ) : (
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Foreign keys"
+                className="w-full max-w-full overflow-x-auto rounded-md border border-line"
+              >
+                <table className="w-full border-collapse text-start text-xs">
+                  <thead className="bg-subtle text-ink-secondary border-b border-line">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 text-start font-medium">Constraint</th>
+                      <th scope="col" className="px-3 py-2 text-start font-medium">Mapping</th>
+                      <th scope="col" className="px-3 py-2 text-start font-medium">Rules</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {meta.foreign_keys.map((fk) => (
+                      <tr key={fk.name}>
+                        <td className="px-3 py-2 font-mono font-medium text-ink">
+                          <bdi>{fk.name}</bdi>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-ink-secondary">
+                          <bdi>({fk.columns.join(", ")})</bdi> →{" "}
+                          <bdi>
+                            {fk.referenced_table}({fk.referenced_columns.join(", ")})
+                          </bdi>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-ink-muted">
+                          ON UPDATE {fk.update_rule} / ON DELETE {fk.delete_rule}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

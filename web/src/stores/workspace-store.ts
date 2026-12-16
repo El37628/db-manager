@@ -30,6 +30,8 @@ interface WorkspaceState {
   density: DensityMode;
   sidebarCollapsed: boolean;
   mobileNavOpen: boolean;
+  activeConnectionId: string | null;
+  expandedSchemas: Record<string, string[]>;
   tabs: WorkspaceTab[];
   liveAnnouncement: string;
   setThemePreference: (pref: ThemePreference) => void;
@@ -37,7 +39,10 @@ interface WorkspaceState {
   setDensity: (density: DensityMode) => void;
   toggleSidebarCollapsed: () => void;
   setMobileNavOpen: (open: boolean) => void;
+  setActiveConnectionId: (connectionId: string | null) => void;
+  toggleSchemaExpanded: (connectionId: string, schemaName: string) => void;
   announce: (message: string) => void;
+  resetSessionUI: () => void;
   resetLayout: () => void;
 }
 
@@ -50,6 +55,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   density: "comfortable",
   sidebarCollapsed: false,
   mobileNavOpen: false,
+  activeConnectionId: null,
+  expandedSchemas: {},
   tabs: DEFAULT_TABS,
   liveAnnouncement: "",
 
@@ -91,8 +98,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ mobileNavOpen: open });
   },
 
+  setActiveConnectionId: (connectionId) => {
+    set({ activeConnectionId: connectionId });
+  },
+
+  toggleSchemaExpanded: (connectionId, schemaName) => {
+    const current = get().expandedSchemas[connectionId] ?? [];
+    const exists = current.includes(schemaName);
+    const updated = exists
+      ? current.filter((s) => s !== schemaName)
+      : [...current, schemaName];
+    set({
+      expandedSchemas: {
+        ...get().expandedSchemas,
+        [connectionId]: updated,
+      },
+    });
+  },
+
   announce: (message) => {
     set({ liveAnnouncement: message });
+  },
+
+  resetSessionUI: () => {
+    set({
+      activeConnectionId: null,
+      expandedSchemas: {},
+      mobileNavOpen: false,
+    });
   },
 
   resetLayout: () => {
