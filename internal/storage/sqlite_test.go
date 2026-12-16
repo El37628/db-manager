@@ -78,8 +78,9 @@ func TestSQLiteMigrationsAndPersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations failed: %v", err)
 	}
-	if len(migs) != 2 || migs[0].Version != 1 || migs[0].Name != "0001_initial_schema.sql" ||
-		migs[1].Version != 2 || migs[1].Name != "0002_phase5_write_credentials.sql" {
+	if len(migs) != 3 || migs[0].Version != 1 || migs[0].Name != "0001_initial_schema.sql" ||
+		migs[1].Version != 2 || migs[1].Name != "0002_phase5_write_credentials.sql" ||
+		migs[2].Version != 3 || migs[2].Name != "0003_phase6_jobs.sql" {
 		t.Fatalf("unexpected applied migrations: %+v", migs)
 	}
 

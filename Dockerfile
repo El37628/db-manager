@@ -9,7 +9,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build static Go binary with embedded SPA
-FROM golang:1.26-alpine AS backend
+FROM golang:1.26.12-alpine AS backend
 WORKDIR /src
 
 COPY go.mod go.sum ./

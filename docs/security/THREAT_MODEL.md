@@ -28,3 +28,11 @@
 - Confirm `verify_full` rejects non-TLS / untrusted-cert MySQL/MariaDB connections safely.
 - Confirm `DeactivateUser` and `LogoutAll` revoke all active sessions immediately.
 - Confirm strict CSP (`script-src 'self'; style-src 'self'; font-src 'self'`) passes in Chromium with zero violations.
+
+## 3. Phase 6 transfer boundaries
+
+Transfer routes use existing same-origin session authentication. Submission and cancellation also require CSRF. The owner and current connection grant are checked for job data, events and file access. Imports additionally require a separate write identity, live write authorization, and a mapped InnoDB target. Background workers recheck the stored connection version before execution. Imports recheck write authorization before committing.
+
+Uploads use a bounded multipart reader and private, opaque spool files. Worker, queue, row, upload, runtime, progress stream, download and shared-disk limits constrain resource use. The upload parser passes typed values as SQL parameters. Export downloads are attachments, and raw CSV is meant for machine processing. Spreadsheet-safe CSV alters potentially formula-like fields. See [Import and export jobs](../TRANSFER_JOBS.md) for format limits and restart behavior.
+
+The spool contains sensitive data during its short retention window. Run the application under its dedicated account and protect the state volume and any state backup. Logging and CSV error reports omit uploaded cell values and raw database errors.

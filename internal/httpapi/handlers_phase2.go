@@ -12,6 +12,7 @@ import (
 	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/database"
+	"github.com/db-manager/db-manager/internal/jobs"
 	"github.com/db-manager/db-manager/internal/mutate"
 	"github.com/db-manager/db-manager/internal/policy"
 	"github.com/db-manager/db-manager/internal/query"
@@ -28,6 +29,7 @@ type phase2Deps struct {
 	browseSvc *browse.Service
 	querySvc  *query.Service
 	mutateSvc *mutate.Service
+	jobSvc    *jobs.Service
 	auditRec  *audit.Recorder
 	cookies   CookiePolicy
 }

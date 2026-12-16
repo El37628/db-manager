@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { NotFoundPage } from "@/app/NotFoundPage";
@@ -7,9 +8,11 @@ import { TableWorkspacePage } from "@/features/browse/TableWorkspacePage";
 import { ConnectionsPage } from "@/features/connections/ConnectionsPage";
 import { SqlWorkspacePage } from "@/features/editor/SqlWorkspacePage";
 import { WorkspaceOverviewPage } from "@/features/explorer/WorkspaceOverviewPage";
-import { JobsPage } from "@/features/jobs/JobsPage";
+import { LoadingState } from "@/components/ui/state-panel";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { createAppQueryClient } from "@/lib/api/queries";
+
+const JobsPage = lazy(() => import("@/features/jobs/JobsPage").then((module) => ({ default: module.JobsPage })));
 
 export function AppRoutes() {
   return (
@@ -23,7 +26,7 @@ export function AppRoutes() {
             element={<TableWorkspacePage />}
           />
           <Route path="sql" element={<SqlWorkspacePage />} />
-          <Route path="jobs" element={<JobsPage />} />
+          <Route path="jobs" element={<Suspense fallback={<LoadingState label="Loading jobs…" />}><JobsPage /></Suspense>} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

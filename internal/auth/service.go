@@ -242,6 +242,22 @@ func (s *Service) Authenticate(ctx context.Context, rawSessionToken string) (Aut
 	return AuthContext{User: user, Session: sess}, nil
 }
 
+// StreamActor rechecks session and account state without rotating or extending the session
+// after a streaming response has already sent its headers.
+func (s *Service) StreamActor(ctx context.Context, initial storage.Session) (storage.User, error) {
+	session, err := s.repo.GetSessionByTokenHash(ctx, initial.TokenHash)
+	now := s.now().UTC()
+	if err != nil || session.ID != initial.ID || session.RevokedAt != nil ||
+		!now.Before(session.ExpiresAt) || now.Sub(session.LastSeenAt) > s.sessionIdleTTL {
+		return storage.User{}, ErrUnauthenticated
+	}
+	user, err := s.repo.GetUserByID(ctx, session.UserID)
+	if err != nil || !user.IsActive {
+		return storage.User{}, ErrUnauthenticated
+	}
+	return user, nil
+}
+
 // ValidateCSRF checks both double-submit cookie equality and server-stored CSRF hash equality.
 func ValidateCSRF(sess storage.Session, headerToken, cookieToken string) bool {
 	if len(headerToken) < 16 || len(cookieToken) < 16 {

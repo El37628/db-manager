@@ -4,21 +4,15 @@ Self-hosted, production-first web administration workspace for MySQL and MariaDB
 
 ## Current Status
 
-**Phase 1 — Project foundation and application shell** (see [docs/PHASE_STATUS.md](docs/PHASE_STATUS.md) and [database-manager-implementation-plan.md](database-manager-implementation-plan.md)).
+**Phase 6 — Import, export and background jobs** (see [Phase Status](docs/PHASE_STATUS.md) and the [implementation plan](database-manager-implementation-plan.md)).
 
-Implemented in Phase 1:
-- Go + Gin HTTP service with typed configuration, redacted structured `log/slog` logging, request IDs, strict security headers (CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Permissions-Policy`), body limits, method allowlist, and graceful shutdown.
-- Internal pure-Go SQLite storage (`modernc.org/sqlite`) with `0700` private state directory, traversal-safe path containment, and versioned SQL migrations.
-- Embedded React + TypeScript + Vite + Tailwind CSS v4 workspace shell with Light/Dark themes, self-hosted fonts (`IBM Plex Sans` and `JetBrains Mono`), WCAG 2.2 AA accessibility, and live `/api/v1/health` + `/api/v1/ready` status monitoring.
-- Multi-stage Docker image and disposable MySQL 8.4 / MariaDB 11.4 development fixtures (`compose.yaml`).
-
-> **Note:** Target database connections, authentication, browsing, SQL execution, mutations, and import/export remain disabled in Phase 1 and are scheduled across Phases 2–6.
+DB Manager includes authenticated connection profiles, a schema explorer, a virtualized table browser, an SQL workspace with bounded execution, and opt-in writes with separate database credentials. Open **Jobs** to export individual tables or views and to preview and import mapped CSV rows into InnoDB tables. See [Import and export jobs](docs/TRANSFER_JOBS.md) for format, scope, access and retention details.
 
 ## Local Development
 
 ### Prerequisites
-- Go 1.26+
-- Node.js 22+ and npm
+- Go 1.26.12+
+- Node.js 22.12+ and npm
 - Docker & Docker Compose (optional, for container packaging and disposable test databases)
 
 ### Build & Run
@@ -32,9 +26,9 @@ go build -o bin/db-manager ./cmd/server
 APP_DATA_DIR=./data ./bin/db-manager
 ```
 
-### Phase 1 Validation Gate
+### Phase 6 Validation Gate
 ```bash
-./scripts/phase1-gate.sh
+./scripts/phase6-gate.sh
 ```
 
 ### Disposable Database Fixtures (Phase 2+)

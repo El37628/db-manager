@@ -32,7 +32,6 @@ interface PhaseModule {
   phase: string;
   name: string;
   scope: string;
-  active: boolean;
 }
 
 const PHASE_MODULES: PhaseModule[] = [
@@ -40,37 +39,31 @@ const PHASE_MODULES: PhaseModule[] = [
     phase: "Phase 1",
     name: "Foundation & workspace shell",
     scope: "Embedded React SPA, typed config, redacted logging, internal SQLite migrations",
-    active: true,
   },
   {
     phase: "Phase 2",
     name: "Authentication & connections",
     scope: "Argon2id sign-in, encrypted connection profiles, verified TLS, lazy schema tree",
-    active: true,
   },
   {
     phase: "Phase 3",
     name: "Table browser",
     scope: "Keyset pagination, virtualized data grid, bounded cell previews, explicit counts",
-    active: false,
   },
   {
     phase: "Phase 4",
     name: "SQL workspace",
     scope: "Lazy Monaco editor, bounded single-statement NDJSON execution, cancellation",
-    active: false,
   },
   {
     phase: "Phase 5",
     name: "Record editing & schema ops",
     scope: "Separate write identity, optimistic concurrency checks, target-bound confirmations",
-    active: false,
   },
   {
     phase: "Phase 6",
     name: "Import & export jobs",
     scope: "Streaming CSV/JSONL/SQL exports, mapped CSV imports, SSE progress tracking",
-    active: false,
   },
 ];
 
@@ -236,7 +229,7 @@ export function WorkspaceOverviewPage() {
         </CardHeader>
         <CardContent>
           <ul className="divide-y divide-line rounded-md border border-line">
-            {PHASE_MODULES.map((mod) => (
+            {PHASE_MODULES.map((mod, index) => (
               <li
                 key={mod.phase}
                 className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -250,7 +243,7 @@ export function WorkspaceOverviewPage() {
                   </div>
                   <p className="text-xs leading-[1.5] text-ink-secondary">{mod.scope}</p>
                 </div>
-                {mod.active ? (
+                {(healthQuery.data?.phase ?? 0) > index ? (
                   <Badge tone="success">
                     <CheckCircle2 className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                     <span>Active</span>

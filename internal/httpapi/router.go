@@ -12,6 +12,7 @@ import (
 	"github.com/db-manager/db-manager/internal/auth"
 	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
+	"github.com/db-manager/db-manager/internal/jobs"
 	"github.com/db-manager/db-manager/internal/mutate"
 	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
@@ -40,6 +41,7 @@ type RouterOptions struct {
 	BrowseService      *browse.Service
 	QueryService       *query.Service
 	MutateService      *mutate.Service
+	JobService         *jobs.Service
 	AuditRecorder      *audit.Recorder
 	CookiePolicy       CookiePolicy
 	RateLimiter        *auth.IPRateLimiter
@@ -56,19 +58,24 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		return nil, err
 	}
 
+	var uploadLimit int64
+	if opts.JobService != nil {
+		uploadLimit = opts.JobService.UploadLimit()
+	}
+
 	r.Use(
 		RequestIDMiddleware(),
 		RecoveryMiddleware(opts.Logger),
 		LoggingMiddleware(opts.Logger),
 		SecurityHeadersMiddleware(),
 		MethodAllowlistMiddleware(),
-		BodyLimitMiddleware(opts.MaxBodyBytes),
+		BodyLimitMiddleware(opts.MaxBodyBytes, uploadLimit),
 		CORSMiddleware(opts.AllowedOrigin),
 	)
 
 	version := opts.Version
 	if version == "" {
-		version = "0.5.0-dev"
+		version = "0.6.0-dev"
 	}
 
 	deps := &phase2Deps{
@@ -79,6 +86,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		browseSvc: opts.BrowseService,
 		querySvc:  opts.QueryService,
 		mutateSvc: opts.MutateService,
+		jobSvc:    opts.JobService,
 		auditRec:  opts.AuditRecorder,
 		cookies:   opts.CookiePolicy,
 	}
@@ -89,7 +97,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		v1.GET("/health", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
-				"phase":   5,
+				"phase":   6,
 				"version": version,
 			})
 		})
@@ -179,6 +187,17 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 					authed.GET("/connections/:id/transactions/:txId", deps.handleGetTx)
 					authed.POST("/connections/:id/transactions/:txId/commit", deps.handleCommitTx)
 					authed.POST("/connections/:id/transactions/:txId/rollback", deps.handleRollbackTx)
+				}
+
+				if opts.JobService != nil {
+					authed.POST("/exports", deps.handleExport)
+					authed.POST("/imports", deps.handleImport)
+					authed.POST("/imports/preview", deps.handleImportPreview)
+					authed.GET("/jobs", deps.handleListJobs)
+					authed.GET("/jobs/:id", deps.handleGetJob)
+					authed.GET("/jobs/:id/events", deps.handleJobEvents)
+					authed.POST("/jobs/:id/cancel", deps.handleCancelJob)
+					authed.GET("/jobs/:id/download", deps.handleJobDownload)
 				}
 
 				adminUsers := authed.Group("")

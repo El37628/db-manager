@@ -228,3 +228,34 @@ This log tracks each implementation phase defined in [database-manager-implement
   - `migrations/0002_phase5_write_credentials.sql`
 - Completion criteria satisfied: yes
 - Checkpoint commit (if applicable): Phase 5 checkpoint on `afk/2026-12-16`
+
+---
+
+## Phase 6 — Import, export and bounded background jobs
+
+- Status: `Passed`
+- Implemented scope
+  - SQLite-backed job ownership, queue admission, per-owner and per-profile scheduling, bounded worker contexts, cancellation and restart reconciliation. Dedicated transfer pools leave interactive pools available.
+  - Streaming raw and spreadsheet-safe CSV, typed JSON Lines, and single-table schema or schema-and-data SQL exports. Exports enforce row and payload bounds before making an attachment available.
+  - Private quota-managed spool with generated file names, pinned open downloads, expiry, partial-file cleanup and owner/current-grant checks. The spool enforces one worker process per state directory.
+  - Streaming CSV preview, exact header-to-column mapping, prepared InnoDB inserts, one-transaction and 100-record batch modes, row error reports, and explicit committed, rejected and interrupted outcomes.
+  - Lazy Jobs workspace, SSE current-state reconnect, cancel and download actions, OpenAPI contracts and [transfer documentation](TRANSFER_JOBS.md).
+- Validation window opened after implementing the phase. The first full gate passed, then the full gate was rerun with the expanded regressions and security fixes.
+- Commands executed and results
+  - `PHASE6_SCREENSHOT_DIR=… PHASE6_BENCH_JSON=… ./scripts/phase6-gate.sh` passed all seven stages in 3m 58s on Go 1.26.12 and Node 22.20.0. ESLint, TypeScript, 25 Vitest tests, frontend production build, Go formatting and vet, race tests, embedded binary build, API contract/static checks, live regressions, Chromium and the non-root Docker build and persistent-state restart all passed.
+  - Live integration passed on MySQL 8.4.9 and MariaDB 11.4.14. Both engines verified raw CSV lossless round trips and SQL replay for unsigned integers, DECIMAL, BIT, binary bytes, NULL, Unicode and CRLF. The suite verified duplicate-key rollback, transactional cancellation, partial batch preservation, upload and spool quotas, authorization, restart recovery, SSE reconnect, safe attachment headers and expiry.
+  - The 10,000-row MySQL export wrote 32,058,905 bytes. Peak sampled live heap rose by 3,160,344 bytes above the post-GC baseline. An interactive browse request completed in 19.32 ms while the download was paused. This measured live Go heap in the integration process.
+  - The Phase 3 MySQL regression benchmark ran 30 warm iterations per scenario across the 100k and 1M fixtures. The 1M indexed first page had 1.29 ms p95, and the 1M deep keyset page had 1.39 ms p95. Neither used an exact count.
+  - Chromium exercised Jobs export/download and preview/import, focus traversal and restoration with the keyboard, reload, back/forward, 320/768/1440 px in both themes, and 200% CSS zoom. All Phase 2–6 browser scripts reported zero unexpected HTTP, page, console and CSP errors. Direct inspection covered desktop, mobile and import-preview screenshots. Measured token contrast passed for 36 light/dark text, boundary and focus pairs.
+  - `npm --prefix web audit` and `npm --prefix web audit --omit=dev` reported zero vulnerabilities. `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -show verbose ./cmd/server` reported zero reachable vulnerabilities. Its package-level diagnostic flags a low-severity Edwards25519 API outside the application's reachable call graph. The advisory explicitly excludes the MySQL driver's use. [Edwards25519 advisory](https://github.com/advisories/GHSA-fw7p-63qq-7hpr)
+- Validation fixes
+  - Error responses for unsatisfiable download ranges retain `Cache-Control: no-store`. SSE rechecks the session, account and connection access before each subsequent snapshot.
+  - Cleanup reconciles orphaned running records if the worker could not save its terminal state. Added a restart regression that preserves the imported row counter while removing orphan uploads, partial files and outputs.
+  - Patched audit findings by updating Go 1.26.3 to 1.26.12 and `golang.org/x/net` to 0.64.0 with its minimum companion modules. Pinned the Docker build toolchain to the same Go patch. Upgraded Vitest to 5.1.2 and aligned the declared Vite minimum with the existing installed 6.4.6. [Go release history](https://go.dev/doc/devel/release#go1.26.0), [Vitest migration guide](https://vitest.dev/guide/migration/)
+- Remaining scope
+  - SQL downloads cover a single table definition and optional rows. Import supports CSV. Production readiness, alternative-client benchmarks, and release acceptance remain future phases.
+  - Browser verification used Chromium. The Vite build emits the existing entry chunk size warning.
+- Evidence
+  - `scripts/phase6-gate.sh`, `tests/integration/phase6_jobs_test.go`, `tests/e2e/phase6_verify.py`
+  - Local gate logs, benchmark JSON, contrast measurements and screenshots are retained under `.afk/phase6-artifacts/`.
+- Completion criteria satisfied. Local Phase 6 checkpoint on `afk/2026-12-16`.

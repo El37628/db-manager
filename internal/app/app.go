@@ -17,6 +17,7 @@ import (
 	"github.com/db-manager/db-manager/internal/config"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/httpapi"
+	"github.com/db-manager/db-manager/internal/jobs"
 	"github.com/db-manager/db-manager/internal/mutate"
 	"github.com/db-manager/db-manager/internal/policy"
 	"github.com/db-manager/db-manager/internal/query"
@@ -36,6 +37,8 @@ type App struct {
 	schemaSvc *schema.Service
 	querySvc  *query.Service
 	mutateSvc *mutate.Service
+	jobSvc    *jobs.Service
+	jobPools  *connections.PoolRegistry
 	auditRec  *audit.Recorder
 	server    *http.Server
 
@@ -44,7 +47,7 @@ type App struct {
 	closeOnce sync.Once
 }
 
-// New initializes storage, migrations, Phase 2 services, and HTTP router wiring without binding a network socket yet.
+// New initializes storage, migrations, application services, and HTTP router wiring without binding a network socket yet.
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS fs.FS) (*App, error) {
 	if logger == nil {
 		return nil, errors.New("logger is required")
@@ -146,6 +149,19 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize mutate service: %w", err)
 	}
+	jobPools := connections.NewPoolRegistry(connections.PoolRegistryOptions{
+		Service: connSvc, NetPolicy: netPolicy, MaxPerProfile: 1, MaxGlobal: 16, IdleTTL: time.Minute,
+	})
+	jobSvc, err := jobs.NewService(ctx, repo, connSvc, jobPools, auditRec, logger, store.DataDir(), cfg.JobLimits)
+	if err != nil {
+		jobPools.CloseAll()
+		mutateSvc.Close()
+		querySvc.Close()
+		poolReg.CloseAll()
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize jobs service: %w", err)
+	}
+
 	rateLimiter := auth.NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, nil)
 	cookiePolicy := httpapi.CookiePolicy{
 		Secure:     cfg.SecureCookies,
@@ -167,11 +183,14 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		BrowseService:      browseSvc,
 		QueryService:       querySvc,
 		MutateService:      mutateSvc,
+		JobService:         jobSvc,
 		AuditRecorder:      auditRec,
 		CookiePolicy:       cookiePolicy,
 		RateLimiter:        rateLimiter,
 	})
 	if err != nil {
+		jobSvc.Close()
+		jobPools.CloseAll()
 		mutateSvc.Close()
 		querySvc.Close()
 		poolReg.CloseAll()
@@ -199,6 +218,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		schemaSvc: schemaSvc,
 		querySvc:  querySvc,
 		mutateSvc: mutateSvc,
+		jobSvc:    jobSvc,
+		jobPools:  jobPools,
 		auditRec:  auditRec,
 		server:    srv,
 	}, nil
@@ -274,10 +295,17 @@ func (a *App) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	a.closeOnce.Do(func() {
 		a.logger.Info("shutting down db-manager server")
+		if a.jobSvc != nil {
+			a.jobSvc.Stop()
+		}
 		if a.server != nil {
 			if err := a.server.Shutdown(ctx); err != nil {
-				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown http server: %w", err))
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown http server: %w", err), a.server.Close())
 			}
+		}
+		if a.jobSvc != nil {
+			a.jobSvc.Close()
+			a.jobPools.CloseAll()
 		}
 		if a.mutateSvc != nil {
 			a.mutateSvc.Close()

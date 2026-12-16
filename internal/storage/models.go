@@ -86,20 +86,25 @@ const (
 
 // Job tracks an internal background import/export task.
 type Job struct {
-	ID             string
-	OwnerUserID    string
-	ConnectionID   string
-	Kind           string
-	Status         JobStatus
-	ProcessedRows  int64
-	ProcessedBytes int64
-	SpoolRelPath   string
-	ErrorCode      string
-	ErrorMessage   string
-	CreatedAt      time.Time
-	StartedAt      *time.Time
-	FinishedAt     *time.Time
-	ExpiresAt      *time.Time
+	ID              string
+	OwnerUserID     string
+	ConnectionID    string
+	Kind            string
+	Status          JobStatus
+	Specification   string
+	RequestID       string
+	CommittedRows   int64
+	RejectedRows    int64
+	CancelRequested bool
+	ProcessedRows   int64
+	ProcessedBytes  int64
+	SpoolRelPath    string
+	ErrorCode       string
+	ErrorMessage    string
+	CreatedAt       time.Time
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
+	ExpiresAt       *time.Time
 }
 
 // AuditEvent captures metadata-only operational auditing without storing SQL or cell data by default.

@@ -1,2 +1,2 @@
-// Package jobs will implement bounded background export/import workers starting in Phase 6.
+// Package jobs runs bounded background transfers and manages their private artifacts.
 package jobs

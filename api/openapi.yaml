@@ -1,13 +1,13 @@
 openapi: 3.1.0
 info:
   title: DB Manager API
-  version: 0.5.0
+  version: 0.6.0
   description: >
     Self-hosted MySQL/MariaDB administration API.
     Phase 5 adds separate write-mode identity/RBAC, optimistic-concurrency
     row mutations, structured DDL operations with schema cache invalidation,
     and opt-in write SQL + bounded pinned transactions alongside Phases 1–4.
-    Background import/export jobs remain disabled until Phase 6.
+    Phase 6 adds bounded background table exports and mapped CSV imports.
 servers:
   - url: /api/v1
     description: Same-origin API prefix
@@ -657,8 +657,246 @@ paths:
       responses:
         "200":
           description: Audit events
+  /exports:
+    post:
+      summary: Queue a single-table export
+      operationId: createExport
+      description: Requires a session, CSRF token, and access to the connection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/TransferTarget"
+                - type: object
+                  required: [format]
+                  properties:
+                    format:
+                      enum: [csv, jsonl, sql]
+                    csv_mode:
+                      enum: [raw, spreadsheet]
+                      description: Required for CSV
+                    scope:
+                      enum: [schema, schema_and_data]
+                      description: Required for SQL
+      responses:
+        "202":
+          $ref: "#/components/responses/Job"
+        "429":
+          description: Queue capacity exhausted
+  /imports:
+    post:
+      summary: Upload and queue a mapped CSV import
+      operationId: createImport
+      description: Requires a session, CSRF token, and write access to an InnoDB target.
+      requestBody:
+        $ref: "#/components/requestBodies/CSVUpload"
+      responses:
+        "202":
+          $ref: "#/components/responses/Job"
+        "413":
+          description: Upload limit exceeded
+        "429":
+          description: Upload or queue capacity exhausted
+        "507":
+          description: Spool quota exhausted
+  /imports/preview:
+    post:
+      summary: Preview CSV headers, sample rows, and writable target columns
+      operationId: previewImport
+      description: Requires a session, CSRF token, and write access. Preview leaves the target unchanged.
+      requestBody:
+        $ref: "#/components/requestBodies/CSVUpload"
+      responses:
+        "200":
+          description: CSV preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [headers, columns, sample, mapping, upload_limit]
+                properties:
+                  headers:
+                    type: array
+                    items: {type: string}
+                  columns:
+                    type: array
+                    items: {type: string}
+                  sample:
+                    type: array
+                    items:
+                      type: array
+                      items: {type: string}
+                  mapping:
+                    type: object
+                    additionalProperties: {type: string}
+                  upload_limit:
+                    type: integer
+        "413":
+          description: Upload limit exceeded
+  /jobs:
+    get:
+      summary: List recent jobs owned by the current user
+      operationId: listJobs
+      responses:
+        "200":
+          description: Jobs and CSV upload limit
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs, upload_limit]
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Job"
+                  upload_limit:
+                    type: integer
+  /jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      summary: Read the current status of an owned job
+      operationId: getJob
+      responses:
+        "200":
+          $ref: "#/components/responses/Job"
+        "404":
+          description: Job unavailable to the current user
+  /jobs/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      summary: Stream current job snapshots until the job terminates or the connection renews
+      operationId: jobEvents
+      description: A reconnect sends the current snapshot. Each event is named job and its data is a Job object.
+      responses:
+        "200":
+          description: Job status events
+          content:
+            text/event-stream:
+              schema: {type: string}
+        "404":
+          description: Job unavailable to the current user
+        "429":
+          description: Stream capacity exhausted
+  /jobs/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      summary: Cancel a queued job or request cancellation of a running job
+      operationId: cancelJob
+      description: Requires CSRF. A running job may finish or commit before cancellation reaches the database.
+      responses:
+        "200":
+          $ref: "#/components/responses/Job"
+        "404":
+          description: Job unavailable to the current user
+  /jobs/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    get:
+      summary: Download an export or CSV import error report owned by the current user
+      operationId: downloadJob
+      responses:
+        "200":
+          description: Private attachment
+          content:
+            text/csv:
+              schema: {type: string}
+            application/x-ndjson:
+              schema: {type: string}
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "206":
+          description: Requested byte range
+        "404":
+          description: Job unavailable to the current user
+        "410":
+          description: Job file unavailable or expired
+        "429":
+          description: Download capacity exhausted
 components:
+  parameters:
+    JobID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  requestBodies:
+    CSVUpload:
+      required: true
+      description: Send the options field first as JSON text, followed by a single .csv file. For preview omit mode and mapping. For submission include both.
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [options, file]
+            properties:
+              options:
+                type: string
+                contentMediaType: application/json
+                contentSchema:
+                  allOf:
+                    - $ref: "#/components/schemas/TransferTarget"
+                    - type: object
+                      required: [encoding]
+                      properties:
+                        encoding:
+                          enum: [plain, raw]
+                        mode:
+                          enum: [transactional, partial]
+                        mapping:
+                          type: object
+                          description: CSV header to destination column
+                          additionalProperties: {type: string}
+              file:
+                type: string
+                format: binary
+  responses:
+    Job:
+      description: Current job state
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Job"
   schemas:
+    TransferTarget:
+      type: object
+      required: [connection_id, schema, table]
+      properties:
+        connection_id: {type: string, format: uuid}
+        schema: {type: string}
+        table: {type: string}
+    Job:
+      allOf:
+        - $ref: "#/components/schemas/TransferTarget"
+        - type: object
+          required: [id, kind, status, scope, consistency, processed_rows, processed_bytes, committed_rows, rejected_rows, cancel_requested, download_available, created_at]
+          properties:
+            id: {type: string, format: uuid}
+            kind:
+              enum: [export_csv, export_jsonl, export_sql, import_csv]
+            status:
+              enum: [queued, running, completed, failed, cancelled, interrupted]
+            scope:
+              enum: [table, schema, schema_and_data]
+            consistency:
+              enum: [single_statement, schema_statement, separate_schema_and_data, transactional, partial]
+            csv_mode:
+              enum: [plain, raw, spreadsheet]
+            processed_rows: {type: integer, minimum: 0}
+            processed_bytes: {type: integer, minimum: 0}
+            committed_rows: {type: integer, minimum: 0}
+            rejected_rows: {type: integer, minimum: 0}
+            cancel_requested: {type: boolean}
+            download_available: {type: boolean}
+            created_at: {type: string, format: date-time}
+            expires_at: {type: string, format: date-time}
+            error_code: {type: string}
+            error_message: {type: string}
     HealthResponse:
       type: object
       required: [status, phase, version]
@@ -668,10 +906,10 @@ components:
           enum: [ok]
         phase:
           type: integer
-          example: 4
+          example: 6
         version:
           type: string
-          example: 0.4.0-dev
+          example: 0.6.0-dev
     BrowsePageRequest:
       type: object
       required: [schema, table]

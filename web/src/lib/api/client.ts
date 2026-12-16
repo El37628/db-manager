@@ -314,15 +314,17 @@ async function requestJSON<T>(
     Accept: "application/json",
   };
 
+  const body = options?.body;
+  const isForm = typeof FormData !== "undefined" && body instanceof FormData;
   if (method !== "GET" && method !== "HEAD") {
-    headers["Content-Type"] = "application/json";
+    if (!isForm) headers["Content-Type"] = "application/json";
     headers["X-CSRF-Token"] = await ensureCSRFToken(options?.signal);
   }
 
   const response = await fetch(url, {
     method,
     headers,
-    body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
     credentials: "same-origin",
     signal: options?.signal,
   });
@@ -1122,4 +1124,91 @@ export function rollbackSqlTransaction(
     `/api/v1/connections/${encodeURIComponent(connectionId)}/transactions/${encodeURIComponent(txId)}/rollback`,
     { method: "POST" },
   );
+}
+
+export interface JobTarget {
+  connection_id: string;
+  schema: string;
+  table: string;
+}
+
+export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+
+export interface JobView extends JobTarget {
+  id: string;
+  kind: "export_csv" | "export_jsonl" | "export_sql" | "import_csv";
+  status: JobStatus;
+  scope: string;
+  consistency: string;
+  csv_mode?: "raw" | "spreadsheet" | "plain";
+  processed_rows: number;
+  processed_bytes: number;
+  committed_rows: number;
+  rejected_rows: number;
+  cancel_requested: boolean;
+  download_available: boolean;
+  error_code?: string;
+  error_message?: string;
+  created_at: string;
+  expires_at?: string;
+}
+
+export interface JobList {
+  jobs: JobView[];
+  upload_limit: number;
+}
+
+export interface ExportOptions extends JobTarget {
+  format: "csv" | "jsonl" | "sql";
+  csv_mode?: "raw" | "spreadsheet";
+  scope?: "schema" | "schema_and_data";
+}
+
+export interface ImportOptions extends JobTarget {
+  encoding: "plain" | "raw";
+  mode?: "transactional" | "partial";
+  mapping?: Record<string, string>;
+}
+
+export interface ImportPreview {
+  headers: string[];
+  columns: string[];
+  sample: string[][];
+  mapping: Record<string, string>;
+  upload_limit: number;
+}
+
+export function listJobs(signal?: AbortSignal) {
+  return requestJSON<JobList>("/api/v1/jobs", { signal });
+}
+
+export function startExport(body: ExportOptions, signal?: AbortSignal) {
+  return requestJSON<JobView>("/api/v1/exports", { method: "POST", body, signal });
+}
+
+function importForm(options: ImportOptions, file: File) {
+  const form = new FormData();
+  form.append("options", JSON.stringify(options));
+  form.append("file", file);
+  return form;
+}
+
+export function previewCsvImport(options: ImportOptions, file: File, signal?: AbortSignal) {
+  return requestJSON<ImportPreview>("/api/v1/imports/preview", {
+    method: "POST", body: importForm(options, file), signal,
+  });
+}
+
+export function startCsvImport(options: ImportOptions, file: File, signal?: AbortSignal) {
+  return requestJSON<JobView>("/api/v1/imports", {
+    method: "POST", body: importForm(options, file), signal,
+  });
+}
+
+export function jobPath(id: string, suffix: "" | "/events" | "/download" | "/cancel" = "") {
+  return `/api/v1/jobs/${encodeURIComponent(id)}${suffix}`;
+}
+
+export function requestJobCancellation(id: string) {
+  return requestJSON<JobView>(jobPath(id, "/cancel"), { method: "POST" });
 }

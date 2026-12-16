@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/db-manager/db-manager/internal/jobs"
 )
 
 const (
@@ -26,7 +28,7 @@ const (
 	DefaultReadTimeout              = 30 * time.Second
 	DefaultWriteTimeout             = 60 * time.Second
 	DefaultIdleTimeout              = 120 * time.Second
-	DefaultVersion                  = "0.5.0-dev"
+	DefaultVersion                  = "0.6.0-dev"
 	DefaultSessionTTL               = 12 * time.Hour
 	DefaultSessionIdleTTL           = 2 * time.Hour
 	DefaultPoolMaxOpen              = 4
@@ -122,6 +124,7 @@ type Config struct {
 	TxIdleTimeout            time.Duration
 	TxMaxLifetime            time.Duration
 	ConfirmTokenTTL          time.Duration
+	JobLimits                jobs.Limits
 }
 
 // LoadFromEnv reads configuration from environment variables with safe defaults.
@@ -143,6 +146,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		WriteTimeout:             DefaultWriteTimeout,
 		IdleTimeout:              DefaultIdleTimeout,
 		Version:                  DefaultVersion,
+		JobLimits:                jobs.DefaultLimits(),
 		SecureCookies:            true,
 		SessionTTL:               DefaultSessionTTL,
 		SessionIdleTTL:           DefaultSessionIdleTTL,
@@ -569,7 +573,56 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	if err := loadJobLimits(lookup, &cfg.JobLimits); err != nil {
+		return Config{}, err
+	}
+
 	return cfg, nil
+}
+
+func loadJobLimits(lookup func(string) (string, bool), limits *jobs.Limits) error {
+	for _, field := range []struct {
+		key      string
+		value    *int
+		min, max int
+	}{
+		{"APP_JOB_WORKERS", &limits.Workers, 1, 8},
+		{"APP_JOB_QUEUE", &limits.Queue, 1, 128},
+		{"APP_JOB_PER_OWNER", &limits.PerOwner, 1, 16},
+	} {
+		n, err := parseIntRange(lookup, field.key, *field.value, field.min, field.max)
+		if err != nil {
+			return err
+		}
+		*field.value = n
+	}
+	for _, field := range []struct {
+		key      string
+		value    *int64
+		min, max int64
+	}{
+		{"APP_JOB_UPLOAD_BYTES", &limits.UploadBytes, 1024, 64 << 20},
+		{"APP_JOB_SPOOL_BYTES", &limits.SpoolBytes, 4096, 4 << 30},
+		{"APP_JOB_MAX_ROWS", &limits.MaxRows, 1, 10_000_000},
+		{"APP_JOB_TRANSACTION_ROWS", &limits.TransactionRows, 1, 100_000},
+	} {
+		n, err := parseInt64Range(lookup, field.key, *field.value, field.min, field.max)
+		if err != nil {
+			return err
+		}
+		*field.value = n
+	}
+	if limits.UploadBytes > limits.SpoolBytes {
+		return errors.New("APP_JOB_UPLOAD_BYTES must be <= APP_JOB_SPOOL_BYTES")
+	}
+	var err error
+	if limits.Timeout, err = parseDurationRange(lookup, "APP_JOB_TIMEOUT", limits.Timeout, time.Second, 30*time.Minute); err != nil {
+		return err
+	}
+	if limits.ArtifactTTL, err = parseDurationRange(lookup, "APP_JOB_ARTIFACT_TTL", limits.ArtifactTTL, time.Second, 24*time.Hour); err != nil {
+		return err
+	}
+	return nil
 }
 
 func parseDurationRange(lookup func(string) (string, bool), key string, def, minVal, maxVal time.Duration) (time.Duration, error) {

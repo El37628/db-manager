@@ -107,14 +107,19 @@ func MethodAllowlistMiddleware() gin.HandlerFunc {
 }
 
 // BodyLimitMiddleware caps incoming request bodies to prevent unbounded memory consumption.
-func BodyLimitMiddleware(maxBytes int64) gin.HandlerFunc {
+func BodyLimitMiddleware(maxBytes, jobUploadBytes int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if maxBytes > 0 && c.Request.Body != nil {
-			if c.Request.ContentLength > maxBytes {
+		limit := maxBytes
+		if jobUploadBytes > 0 && c.Request.Method == http.MethodPost &&
+			(c.Request.URL.Path == "/api/v1/imports" || c.Request.URL.Path == "/api/v1/imports/preview") {
+			limit = jobUploadBytes + importMultipartExtra
+		}
+		if limit > 0 && c.Request.Body != nil {
+			if c.Request.ContentLength > limit {
 				WriteError(c, http.StatusRequestEntityTooLarge, ErrPayloadTooLarge, "request body exceeds maximum allowed size")
 				return
 			}
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		}
 		c.Next()
 	}
