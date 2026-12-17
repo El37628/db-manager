@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/storage"
 	"github.com/google/uuid"
 )
@@ -39,6 +40,7 @@ type ServiceOptions struct {
 	SessionIdleTTL   time.Duration
 	LoginMaxFailures int
 	Now              func() time.Time
+	DatabaseLogin    *connections.Service
 }
 
 // Service manages bootstrap, login, session issuance/rotation, CSRF validation, and user accounts.
@@ -49,6 +51,7 @@ type Service struct {
 	sessionIdleTTL  time.Duration
 	limiter         *LoginLimiter
 	now             func() time.Time
+	databaseLogin   *connections.Service
 }
 
 // AuthResult contains the authenticated user and freshly issued cookie tokens.
@@ -92,11 +95,15 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		sessionIdleTTL:  idleTTL,
 		limiter:         NewLoginLimiter(opts.LoginMaxFailures, nowFn),
 		now:             nowFn,
+		databaseLogin:   opts.DatabaseLogin,
 	}, nil
 }
 
 // IsBootstrapped reports whether at least one user exists in internal storage.
 func (s *Service) IsBootstrapped(ctx context.Context) (bool, error) {
+	if s.databaseLogin != nil {
+		return true, nil
+	}
 	count, err := s.repo.CountUsers(ctx)
 	if err != nil {
 		return false, err
@@ -106,7 +113,7 @@ func (s *Service) IsBootstrapped(ctx context.Context) (bool, error) {
 
 // Bootstrap creates the initial administrator account if no users exist and the one-time secret matches.
 func (s *Service) Bootstrap(ctx context.Context, secret, username, displayName, password, ip, ua string) (AuthResult, error) {
-	if s.bootstrapSecret == "" {
+	if s.databaseLogin != nil || s.bootstrapSecret == "" {
 		return AuthResult{}, ErrBootstrapDisabled
 	}
 	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(secret)), []byte(s.bootstrapSecret)) != 1 {
@@ -157,6 +164,9 @@ func (s *Service) Bootstrap(ctx context.Context, secret, username, displayName, 
 
 // Login authenticates username/password with throttling and issues a new server-side session.
 func (s *Service) Login(ctx context.Context, username, password, ip, ua string) (AuthResult, error) {
+	if s.databaseLogin != nil {
+		return AuthResult{}, ErrInvalidCredentials
+	}
 	cleanUser := strings.ToLower(strings.TrimSpace(username))
 	if !s.limiter.Allow(ip, cleanUser) {
 		return AuthResult{}, ErrRateLimited
@@ -171,7 +181,7 @@ func (s *Service) Login(ctx context.Context, username, password, ip, ua string) 
 		}
 		return AuthResult{}, err
 	}
-	if !user.IsActive {
+	if !user.IsActive || strings.HasPrefix(user.ID, storage.DatabaseSessionPrefix) {
 		DummyVerify(password)
 		s.limiter.RecordFailure(ip, cleanUser)
 		return AuthResult{}, ErrInvalidCredentials
@@ -230,6 +240,9 @@ func (s *Service) authenticate(ctx context.Context, rawSessionToken string, csrf
 	if csrfCheck != nil && !csrfCheck(sess) {
 		return AuthContext{}, ErrInvalidCSRF
 	}
+	if !s.validSessionUser(user) {
+		return AuthContext{}, ErrUnauthenticated
+	}
 	if now.Sub(sess.RotatedAt) >= sessionRotationAge {
 		newSessTok, err := GenerateRandomToken()
 		if err != nil {
@@ -251,6 +264,9 @@ func (s *Service) authenticate(ctx context.Context, rawSessionToken string, csrf
 		sess.CSRFTokenHash = newCSRFHash
 		sess.LastSeenAt = now
 		sess.RotatedAt = now
+		if !s.touchDatabaseSession(user, sess) {
+			return AuthContext{}, ErrUnauthenticated
+		}
 		return AuthContext{
 			User:                user,
 			Session:             sess,
@@ -269,6 +285,9 @@ func (s *Service) authenticate(ctx context.Context, rawSessionToken string, csrf
 		}
 		sess.LastSeenAt = now
 	}
+	if !s.touchDatabaseSession(user, sess) {
+		return AuthContext{}, ErrUnauthenticated
+	}
 	return AuthContext{User: user, Session: sess}, nil
 }
 
@@ -282,7 +301,7 @@ func (s *Service) StreamActor(ctx context.Context, initial storage.Session) (sto
 		return storage.User{}, ErrUnauthenticated
 	}
 	user, err := s.repo.GetUserByID(ctx, session.UserID)
-	if err != nil || !user.IsActive {
+	if err != nil || !user.IsActive || !s.validSessionUser(user) {
 		return storage.User{}, ErrUnauthenticated
 	}
 	return user, nil
@@ -320,6 +339,9 @@ func ValidatePreAuthCSRF(headerToken, cookieToken string) bool {
 
 // LogoutAll revokes every active session belonging to userID.
 func (s *Service) LogoutAll(ctx context.Context, userID string) error {
+	if s.databaseLogin != nil {
+		defer s.databaseLogin.RevokeDatabaseSession(userID)
+	}
 	return s.repo.RevokeAllUserSessions(ctx, userID, s.now().UTC())
 }
 

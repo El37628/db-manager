@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
 import { WorkspaceRoute } from "@/app/WorkspaceRoute";
 import { SidebarContent } from "@/features/explorer/SidebarContent";
-import { logoutUser } from "@/lib/api/client";
+import { logoutUser, type AuthStatusResponse } from "@/lib/api/client";
 import {
   AUTH_ME_QUERY_KEY,
   AUTH_STATUS_QUERY_KEY,
@@ -113,7 +113,7 @@ export function WorkspaceLayout() {
       await logoutUser();
     } finally {
       await queryClient.cancelQueries();
-      queryClient.setQueryData(AUTH_STATUS_QUERY_KEY, { bootstrapped: true });
+      queryClient.setQueryData<AuthStatusResponse>(AUTH_STATUS_QUERY_KEY, (status) => ({ ...status, bootstrapped: true }));
       queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
       navigate("/", { replace: true });
     }

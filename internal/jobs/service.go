@@ -244,7 +244,8 @@ func validTarget(target Target) bool {
 		return name != "" && len(name) <= 256 && !strings.ContainsRune(name, 0) &&
 			utf8.ValidString(name) && utf8.RuneCountInString(name) <= 64
 	}
-	return validID(target.ConnectionID) && validName(target.Schema) && validName(target.Table)
+	connectionID := strings.TrimPrefix(target.ConnectionID, storage.DatabaseSessionPrefix)
+	return validID(connectionID) && validName(target.Schema) && validName(target.Table)
 }
 
 type contextReader struct {

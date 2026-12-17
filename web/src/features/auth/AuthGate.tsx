@@ -80,7 +80,7 @@ export function AuthGate() {
   }
 
   if (meQuery.isError || !meQuery.data?.user) {
-    return <LoginPage />;
+    return <LoginPage databaseServers={statusQuery.data?.database_servers} />;
   }
 
   return <Outlet />;

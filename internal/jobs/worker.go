@@ -103,6 +103,17 @@ func (s *Service) transfer(ctx context.Context, run *execution, job storage.Job,
 	if err != nil || !actor.IsActive || !validTarget(spec.Target) || spec.ConnectionID != job.ConnectionID {
 		return false, &problem{"access_revoked", "Access to this job target is no longer available."}
 	}
+	if strings.HasPrefix(actor.ID, storage.DatabaseSessionPrefix) {
+		sessionCtx, active := s.connections.DatabaseSessionContext(actor.ID)
+		if !active {
+			return false, &problem{"access_revoked", "Sign in to the database again to start a new transfer."}
+		}
+		jobCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(sessionCtx, cancel)
+		defer stop()
+		ctx = jobCtx
+	}
 	mode := connections.PoolModeQueryRead
 	if job.Kind == importCSV {
 		mode = connections.PoolModeWrite

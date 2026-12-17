@@ -139,6 +139,27 @@ func (m *TxManager) Close() {
 	}
 }
 
+// RevokeConnection rolls back transactions owned by a revoked database login.
+func (s *Service) RevokeConnection(connectionID string) {
+	m := s.txMgr
+	m.mu.Lock()
+	var open []*pinnedTx
+	for id, session := range m.sessions {
+		if session.connectionID == connectionID {
+			open = append(open, session)
+			delete(m.sessions, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, session := range open {
+		session.mu.Lock()
+		if session.status == "open" {
+			m.expireSessionLocked(session, m.now().UTC())
+		}
+		session.mu.Unlock()
+	}
+}
+
 // BeginTx delegates opening a bounded pinned write session for Service consumers.
 func (s *Service) BeginTx(ctx context.Context, actor storage.User, connectionID, requestID string, req BeginTxRequest) (TxSessionSnapshot, error) {
 	return s.txMgr.Begin(ctx, actor, connectionID, requestID, req)
@@ -232,6 +253,12 @@ func (m *TxManager) Begin(ctx context.Context, actor storage.User, connectionID,
 	if m.closed {
 		discardWriteConn(conn)
 		return TxSessionSnapshot{}, ErrTxClosed
+	}
+	if strings.HasPrefix(actor.ID, storage.DatabaseSessionPrefix) {
+		if _, err := m.poolReg.WriteProfileVersion(pCtx, actor, connectionID); err != nil {
+			discardWriteConn(conn)
+			return TxSessionSnapshot{}, err
+		}
 	}
 	// Re-check limits atomically under mutex in case of concurrent Begin calls.
 	if m.atCapacityLocked(actor.ID) {

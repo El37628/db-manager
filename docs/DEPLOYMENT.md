@@ -73,4 +73,79 @@ At startup, DB Manager checks the network policy and resolves the host for each 
 
 DB Manager matches existing profiles by exact name and inserts missing profiles together in one transaction. Update existing profiles and rotate saved credentials in **Connections**. If you delete a profile from the UI while it is still listed in the manifest, the next restart creates it again.
 
+## Sign in with database accounts
+
+Choose `APP_AUTH_MODE=database` if each person should sign in directly to an approved MySQL or MariaDB server. The sign-in form lists the configured servers. You select a server and enter a username and password for that database. This mode uses database accounts in place of managed DB Manager users and first-run administrator setup.
+
+Each login has its own session and uses the supplied database account for reads and writes. MySQL and MariaDB grants determine what that account can do. A server entry with `read_only: true` disables writes through DB Manager even when the account has write grants. In production mode, the application's production write policy also applies. Database credentials stay in memory for the session. Signing out or letting the session expire revokes access. Sign in again after DB Manager restarts.
+
+### Publish the app on a trusted LAN
+
+Merge the fragment below into your existing Compose file. Replace the DB Manager port mapping with your host's LAN IP and the port you want browsers to use. Keep your database service definitions and attach them to the same network as DB Manager. The example assumes both database services listen on port `3306` inside Docker. [Compose networking](https://docs.docker.com/compose/how-tos/networking/) · [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/)
+
+This configuration serves plain HTTP. Your database username and password travel unencrypted between your browser and DB Manager, even when DB Manager verifies TLS to the database. Restrict the published port to clients on the intended LAN using the host firewall.
+
+Keep the master key mount. Remove `APP_BOOTSTRAP_SECRET_FILE`, the corresponding bootstrap secret mount, and any managed connection profile provisioning configuration from this service and its environment file.
+
+```yaml
+services:
+  db-manager:
+    depends_on:
+      - db
+      - reports_db
+    ports:
+      - "192.0.2.25:56002:8080"
+    environment:
+      APP_LISTEN_ADDR: "0.0.0.0:8080"
+      APP_PUBLIC_URL: "http://192.0.2.25:56002"
+      APP_PRODUCTION: "false"
+      APP_SECURE_COOKIES: "false"
+      APP_AUTH_MODE: database
+      APP_DATABASE_SERVERS_FILE: /run/secrets/db_manager_servers
+      APP_MASTER_KEY_FILE: /run/secrets/db_manager_key
+      APP_ALLOWED_DB_HOSTS: "db,reports_db"
+      APP_ALLOWED_DB_PORTS: "3306"
+    secrets:
+      - db_manager_key
+      - db_manager_servers
+    networks:
+      - db-admin
+  db:
+    networks:
+      - db-admin
+  reports_db:
+    networks:
+      - db-admin
+
+secrets:
+  db_manager_servers:
+    file: ./secrets/servers.json
+```
+
+Save this example as `./secrets/servers.json`. The file lists server addresses and connection policy. Users supply the database username and password at sign-in.
+
+```json
+[
+  {
+    "name": "Application data",
+    "host": "db"
+  },
+  {
+    "name": "Reports",
+    "dialect": "mariadb",
+    "host": "reports_db",
+    "port": 3306,
+    "tls_mode": "verify_full",
+    "ssl_ca_path": "reports-ca.pem",
+    "read_only": true
+  }
+]
+```
+
+Each entry requires a name and host. The defaults are `mysql`, port `3306`, `verify_full` TLS and `read_only: false`. With `verify_full`, each server certificate must cover the configured hostname. For a private CA, put the CA file under `/data/certs` and set the optional `ssl_ca_path` relative to that directory. Ensure container UID 10001 can read the server list and CA files.
+
+Use the TLS mode that already works for each target. If your current internal connection uses `preferred`, specify it on that server entry. This mode is available when `APP_PRODUCTION=false` and can fall back to an unencrypted database connection.
+
+Open the URL for the host and port from your mapping. Select **Application data** or **Reports** and sign in with a database account that has the grants you need.
+
 [Cloudflare Tunnel documentation](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) · [State backup and upgrades](UPGRADE.md)

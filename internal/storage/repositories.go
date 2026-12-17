@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -36,10 +37,10 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-// CountUsers returns the total number of application user records.
+// CountUsers returns the total number of managed application user records.
 func (r *Repository) CountUsers(ctx context.Context) (int64, error) {
 	var count int64
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id NOT GLOB ?`, databaseSessionPattern).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count users: %w", err)
 	}
 	return count, nil
@@ -47,17 +48,24 @@ func (r *Repository) CountUsers(ctx context.Context) (int64, error) {
 
 // CreateUser inserts a new application user.
 func (r *Repository) CreateUser(ctx context.Context, u User) error {
-	const q = `
-INSERT INTO users (id, username, display_name, role, password_hash, is_active, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	_, err := r.db.ExecContext(ctx, q,
-		u.ID, u.Username, u.DisplayName, string(u.Role), u.PasswordHash,
-		boolToInt(u.IsActive), formatTS(u.CreatedAt), formatTS(u.UpdatedAt),
-	)
+	if strings.HasPrefix(u.ID, DatabaseSessionPrefix) || strings.HasPrefix(u.Username, DatabaseSessionPrefix) {
+		return ErrNotFound
+	}
+	_, err := r.db.ExecContext(ctx, insertUserSQL, userArgs(u)...)
 	if err != nil {
 		return fmt.Errorf("create user: %w", err)
 	}
 	return nil
+}
+
+const insertUserColumns = `INSERT INTO users (id, username, display_name, role, password_hash, is_active, created_at, updated_at)`
+const insertUserSQL = insertUserColumns + ` VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+
+func userArgs(u User) []any {
+	return []any{
+		u.ID, u.Username, u.DisplayName, string(u.Role), u.PasswordHash,
+		boolToInt(u.IsActive), formatTS(u.CreatedAt), formatTS(u.UpdatedAt),
+	}
 }
 
 func scanUser(scanner interface{ Scan(...any) error }) (User, error) {
@@ -101,8 +109,8 @@ FROM users WHERE id = ?`
 func (r *Repository) GetUserByUsername(ctx context.Context, username string) (User, error) {
 	const q = `
 SELECT id, username, display_name, role, password_hash, is_active, created_at, updated_at
-FROM users WHERE username = ?`
-	u, err := scanUser(r.db.QueryRowContext(ctx, q, username))
+FROM users WHERE username = ? AND id NOT GLOB ?`
+	u, err := scanUser(r.db.QueryRowContext(ctx, q, username, databaseSessionPattern))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -119,8 +127,8 @@ func (r *Repository) ListUsers(ctx context.Context, limit int) ([]User, error) {
 	}
 	const q = `
 SELECT id, username, display_name, role, password_hash, is_active, created_at, updated_at
-FROM users ORDER BY created_at ASC LIMIT ?`
-	rows, err := r.db.QueryContext(ctx, q, limit)
+FROM users WHERE id NOT GLOB ? ORDER BY created_at ASC LIMIT ?`
+	rows, err := r.db.QueryContext(ctx, q, databaseSessionPattern, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -142,8 +150,8 @@ FROM users ORDER BY created_at ASC LIMIT ?`
 
 // SetUserActive enables or disables a user account.
 func (r *Repository) SetUserActive(ctx context.Context, id string, isActive bool, updatedAt time.Time) error {
-	const q = `UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?`
-	res, err := r.db.ExecContext(ctx, q, boolToInt(isActive), formatTS(updatedAt), id)
+	const q = `UPDATE users SET is_active = ?, updated_at = ? WHERE id = ? AND id NOT GLOB ?`
+	res, err := r.db.ExecContext(ctx, q, boolToInt(isActive), formatTS(updatedAt), id, databaseSessionPattern)
 	if err != nil {
 		return fmt.Errorf("set user active: %w", err)
 	}
@@ -156,8 +164,8 @@ func (r *Repository) SetUserActive(ctx context.Context, id string, isActive bool
 
 // UpdateUser updates display_name, role, and active status on an existing user.
 func (r *Repository) UpdateUser(ctx context.Context, id, displayName string, role UserRole, isActive bool, updatedAt time.Time) error {
-	const q = `UPDATE users SET display_name = ?, role = ?, is_active = ?, updated_at = ? WHERE id = ?`
-	res, err := r.db.ExecContext(ctx, q, displayName, string(role), boolToInt(isActive), formatTS(updatedAt), id)
+	const q = `UPDATE users SET display_name = ?, role = ?, is_active = ?, updated_at = ? WHERE id = ? AND id NOT GLOB ?`
+	res, err := r.db.ExecContext(ctx, q, displayName, string(role), boolToInt(isActive), formatTS(updatedAt), id, databaseSessionPattern)
 	if err != nil {
 		return fmt.Errorf("update user: %w", err)
 	}
@@ -348,8 +356,8 @@ SELECT id, name, dialect, host, port, default_database, tls_mode, ssl_ca_path,
 	write_username, write_encrypted_secret, write_secret_nonce, write_key_version,
 	read_only, is_production,
 	created_by, created_at, updated_at
-FROM connection_profiles WHERE id = ?`
-	p, err := scanConnectionProfile(r.db.QueryRowContext(ctx, q, id))
+FROM connection_profiles WHERE id = ? AND id NOT GLOB ?`
+	p, err := scanConnectionProfile(r.db.QueryRowContext(ctx, q, id, databaseSessionPattern))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ConnectionProfile{}, ErrNotFound
 	}
@@ -367,8 +375,8 @@ SELECT id, name, dialect, host, port, default_database, tls_mode, ssl_ca_path,
 	write_username, write_encrypted_secret, write_secret_nonce, write_key_version,
 	read_only, is_production,
 	created_by, created_at, updated_at
-FROM connection_profiles ORDER BY name ASC`
-	rows, err := r.db.QueryContext(ctx, q)
+FROM connection_profiles WHERE id NOT GLOB ? ORDER BY name ASC`
+	rows, err := r.db.QueryContext(ctx, q, databaseSessionPattern)
 	if err != nil {
 		return nil, fmt.Errorf("list connection profiles: %w", err)
 	}
@@ -398,9 +406,9 @@ SELECT cp.id, cp.name, cp.dialect, cp.host, cp.port, cp.default_database, cp.tls
 	cp.created_by, cp.created_at, cp.updated_at
 FROM connection_profiles cp
 INNER JOIN connection_grants cg ON cg.connection_id = cp.id
-WHERE cg.user_id = ?
+WHERE cg.user_id = ? AND cg.user_id NOT GLOB ? AND cp.id NOT GLOB ?
 ORDER BY cp.name ASC`
-	rows, err := r.db.QueryContext(ctx, q, userID)
+	rows, err := r.db.QueryContext(ctx, q, userID, databaseSessionPattern, databaseSessionPattern)
 	if err != nil {
 		return nil, fmt.Errorf("list connection profiles for user: %w", err)
 	}
@@ -429,7 +437,7 @@ SET name = ?, dialect = ?, host = ?, port = ?, default_database = ?, tls_mode = 
 	write_username = ?, write_encrypted_secret = ?, write_secret_nonce = ?, write_key_version = ?,
 	read_only = ?, is_production = ?,
 	updated_at = ?
-WHERE id = ?`
+WHERE id = ? AND id NOT GLOB ?`
 	wKeyVer := p.WriteKeyVersion
 	if wKeyVer == 0 {
 		wKeyVer = 1
@@ -438,7 +446,7 @@ WHERE id = ?`
 		p.Name, p.Dialect, p.Host, p.Port, p.DefaultDatabase, p.TLSMode, p.SSLCA,
 		p.Username, p.EncryptedSecret, p.SecretNonce, p.KeyVersion,
 		p.WriteUsername, p.WriteEncryptedSecret, p.WriteSecretNonce, wKeyVer,
-		boolToInt(p.ReadOnly), boolToInt(p.IsProduction), formatTS(p.UpdatedAt), p.ID,
+		boolToInt(p.ReadOnly), boolToInt(p.IsProduction), formatTS(p.UpdatedAt), p.ID, databaseSessionPattern,
 	)
 	if err != nil {
 		return fmt.Errorf("update connection profile: %w", err)
@@ -452,8 +460,8 @@ WHERE id = ?`
 
 // DeleteConnectionProfile removes a connection profile by ID.
 func (r *Repository) DeleteConnectionProfile(ctx context.Context, id string) error {
-	const q = `DELETE FROM connection_profiles WHERE id = ?`
-	res, err := r.db.ExecContext(ctx, q, id)
+	const q = `DELETE FROM connection_profiles WHERE id = ? AND id NOT GLOB ?`
+	res, err := r.db.ExecContext(ctx, q, id, databaseSessionPattern)
 	if err != nil {
 		return fmt.Errorf("delete connection profile: %w", err)
 	}
@@ -466,6 +474,9 @@ func (r *Repository) DeleteConnectionProfile(ctx context.Context, id string) err
 
 // UpsertConnectionGrant creates or updates a user-to-connection access grant.
 func (r *Repository) UpsertConnectionGrant(ctx context.Context, g ConnectionGrant) error {
+	if strings.HasPrefix(g.UserID, DatabaseSessionPrefix) || strings.HasPrefix(g.ConnectionID, DatabaseSessionPrefix) {
+		return ErrNotFound
+	}
 	const q = `
 INSERT INTO connection_grants (id, user_id, connection_id, access_level, allow_write, created_at)
 VALUES (?, ?, ?, ?, ?, ?)

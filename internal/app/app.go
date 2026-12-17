@@ -61,30 +61,6 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 	repo := storage.NewRepository(store)
 	auditRec := audit.NewRecorder(repo, logger)
 
-	authSvc, err := auth.NewService(auth.ServiceOptions{
-		Repo:             repo,
-		BootstrapSecret:  cfg.BootstrapSecret,
-		SessionTTL:       cfg.SessionTTL,
-		SessionIdleTTL:   cfg.SessionIdleTTL,
-		LoginMaxFailures: cfg.LoginMaxFailures,
-	})
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("initialize auth service: %w", err)
-	}
-
-	if cfg.Production {
-		bootstrapped, err := authSvc.IsBootstrapped(ctx)
-		if err != nil {
-			_ = store.Close()
-			return nil, fmt.Errorf("initialize production bootstrap: %w", err)
-		}
-		if !bootstrapped && cfg.BootstrapSecret == "" {
-			_ = store.Close()
-			return nil, errors.New("fresh production state requires a mounted bootstrap secret")
-		}
-	}
-
 	netPolicy, err := policy.NewNetworkPolicy(policy.NetworkPolicyOptions{
 		AllowedHosts:  cfg.AllowedDBHosts,
 		AllowedCIDRs:  cfg.AllowedDBCIDRs,
@@ -109,7 +85,38 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize connections service: %w", err)
 	}
-	if cfg.ConnectionProfilesFile != "" {
+	var databaseLogin *connections.Service
+	if cfg.AuthMode == "database" {
+		databaseLogin = connSvc
+		if err := repo.PruneDatabaseLoginState(ctx, time.Now().UTC()); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("prune expired database sign-ins: %w", err)
+		}
+	}
+	authSvc, err := auth.NewService(auth.ServiceOptions{
+		Repo:             repo,
+		BootstrapSecret:  cfg.BootstrapSecret,
+		SessionTTL:       cfg.SessionTTL,
+		SessionIdleTTL:   cfg.SessionIdleTTL,
+		LoginMaxFailures: cfg.LoginMaxFailures,
+		DatabaseLogin:    databaseLogin,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize auth service: %w", err)
+	}
+	if cfg.Production && databaseLogin == nil {
+		bootstrapped, err := authSvc.IsBootstrapped(ctx)
+		if err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("initialize production bootstrap: %w", err)
+		}
+		if !bootstrapped && cfg.BootstrapSecret == "" {
+			_ = store.Close()
+			return nil, errors.New("fresh production state requires a mounted bootstrap secret")
+		}
+	}
+	if databaseLogin == nil && cfg.ConnectionProfilesFile != "" {
 		if err := connSvc.ProvisionFromFile(ctx, cfg.ConnectionProfilesFile); err != nil {
 			_ = store.Close()
 			return nil, fmt.Errorf("provision APP_CONNECTION_PROFILES_FILE: %w", err)
@@ -175,14 +182,48 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 	jobPools := connections.NewPoolRegistry(connections.PoolRegistryOptions{
 		Service: connSvc, NetPolicy: netPolicy, MaxPerProfile: 1, MaxGlobal: 16, IdleTTL: time.Minute,
 	})
+	if databaseLogin != nil {
+		if err := databaseLogin.EnableDatabaseLogin(cfg.DatabaseServersFile, func(profileID string) {
+			mutateSvc.RevokeConnection(profileID)
+			poolReg.Evict(profileID)
+			jobPools.Evict(profileID)
+			schemaSvc.InvalidateConnection(profileID)
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			now := time.Now().UTC()
+			if err := repo.RevokeAllUserSessions(cleanupCtx, profileID, now); err != nil {
+				logger.Warn("failed to record database session revocation")
+			}
+			if err := repo.PruneDatabaseLoginState(cleanupCtx, now.Add(-24*time.Hour)); err != nil {
+				logger.Warn("failed to prune expired database sign-ins")
+			}
+		}); err != nil {
+			jobPools.CloseAll()
+			mutateSvc.Close()
+			querySvc.Close()
+			poolReg.CloseAll()
+			_ = store.Close()
+			return nil, fmt.Errorf("initialize database sign-in: %w", err)
+		}
+	}
 	jobSvc, err := jobs.NewService(ctx, repo, connSvc, jobPools, auditRec, logger, store.DataDir(), cfg.JobLimits)
 	if err != nil {
+		connSvc.CloseDatabaseSessions()
 		jobPools.CloseAll()
 		mutateSvc.Close()
 		querySvc.Close()
 		poolReg.CloseAll()
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize jobs service: %w", err)
+	}
+	closeServices := func() {
+		connSvc.CloseDatabaseSessions()
+		jobSvc.Close()
+		jobPools.CloseAll()
+		mutateSvc.Close()
+		querySvc.Close()
+		poolReg.CloseAll()
+		_ = store.Close()
 	}
 
 	rateLimiter := auth.NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, nil)
@@ -243,12 +284,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		Diagnostics:        collectDiagnostics,
 	})
 	if err != nil {
-		jobSvc.Close()
-		jobPools.CloseAll()
-		mutateSvc.Close()
-		querySvc.Close()
-		poolReg.CloseAll()
-		_ = store.Close()
+		closeServices()
 		return nil, fmt.Errorf("initialize http router: %w", err)
 	}
 
@@ -351,6 +387,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.closeOnce.Do(func() {
 		a.logger.Info("shutting down db-manager server")
 		a.admission.Drain()
+		a.connSvc.CloseDatabaseSessions()
 		if a.jobSvc != nil {
 			a.jobSvc.Stop()
 		}

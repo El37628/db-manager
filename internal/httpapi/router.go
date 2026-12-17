@@ -121,7 +121,9 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		if opts.AuthService != nil {
 			v1.GET("/auth/status", deps.handleAuthStatus)
 			v1.GET("/auth/csrf", deps.handleAuthCSRF)
-			v1.POST("/setup", RequirePreAuthCSRF(opts.CookiePolicy), deps.handleSetup)
+			if opts.ConnectionsService == nil || !opts.ConnectionsService.DatabaseLoginEnabled() {
+				v1.POST("/setup", RequirePreAuthCSRF(opts.CookiePolicy), deps.handleSetup)
+			}
 			v1.POST("/auth/login", RequirePreAuthCSRF(opts.CookiePolicy), deps.handleLogin)
 
 			authed := v1.Group("")

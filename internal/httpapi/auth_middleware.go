@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/db-manager/db-manager/internal/auth"
@@ -146,6 +148,19 @@ func RequireAuth(authSvc *auth.Service, cookies CookiePolicy) gin.HandlerFunc {
 				WriteError(c, http.StatusServiceUnavailable, ErrServiceUnavailable, "session validation is unavailable")
 			}
 			return
+		}
+
+		if strings.HasPrefix(authCtx.User.ID, storage.DatabaseSessionPrefix) && c.FullPath() != "/api/v1/auth/logout" {
+			sessionCtx, active := authSvc.DatabaseSessionContext(authCtx.User.ID)
+			if !active {
+				WriteError(c, http.StatusUnauthorized, ErrUnauthorized, "session is invalid or expired")
+				return
+			}
+			ctx, cancel := context.WithCancel(c.Request.Context())
+			defer cancel()
+			stop := context.AfterFunc(sessionCtx, cancel)
+			defer stop()
+			c.Request = c.Request.WithContext(ctx)
 		}
 
 		if authCtx.Rotated {

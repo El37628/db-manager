@@ -311,7 +311,16 @@ func (s *Service) Stream(ctx context.Context, actor storage.User, queryID, reque
 	}
 
 	// Defense-in-depth session read-only guard and server-side query timeout.
-	_, _ = conn.ExecContext(execCtx, "SET SESSION TRANSACTION READ ONLY")
+	if _, err := conn.ExecContext(execCtx, "SET SESSION TRANSACTION READ ONLY"); err != nil && strings.HasPrefix(actor.ID, storage.DatabaseSessionPrefix) {
+		discardReadConnection(conn)
+		errCode, errMessage = "connection_unavailable", "could not set the database session to read-only"
+		_ = writeNDJSONTerminal(w, flusher, &bytesSent, StreamTerminalEvent{
+			Type: "terminal", Status: StatusFailed, CancelState: CancelStateNone,
+			DurationMS: time.Since(start).Milliseconds(), ErrorCode: errCode, ErrorMessage: errMessage,
+			ServerOwnershipVerified: srvVerified,
+		})
+		return nil
+	}
 	applySessionQueryTimeout(execCtx, conn, caps.Dialect, timeout)
 	defer resetSessionQueryTimeout(conn, caps.Dialect)
 
@@ -642,7 +651,10 @@ func (s *Service) Explain(ctx context.Context, actor storage.User, connectionID,
 		defer restore()
 	}
 
-	_, _ = conn.ExecContext(qCtx, "SET SESSION TRANSACTION READ ONLY")
+	if _, err := conn.ExecContext(qCtx, "SET SESSION TRANSACTION READ ONLY"); err != nil && strings.HasPrefix(actor.ID, storage.DatabaseSessionPrefix) {
+		discardReadConnection(conn)
+		return ExplainResponse{}, &database.DomainError{Code: database.ErrConnectionUnavailable, Message: "could not set the database session to read-only"}
+	}
 	applySessionQueryTimeout(qCtx, conn, caps.Dialect, 10*time.Second)
 	defer resetSessionQueryTimeout(conn, caps.Dialect)
 

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "@/app/App";
-import { resetCSRFToken } from "@/lib/api/client";
+import { resetCSRFToken, type DatabaseLoginServer } from "@/lib/api/client";
 import { createAppQueryClient } from "@/lib/api/queries";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
@@ -150,6 +150,7 @@ describe("Phase 2 auth lifecycle UI", () => {
     const user = userEvent.setup();
     let loggedIn = false;
     let logoutCSRFHeader: string | null = null;
+    let loginPayload: unknown;
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -201,6 +202,7 @@ describe("Phase 2 auth lifecycle UI", () => {
       }
       if (url.endsWith("/api/v1/auth/login") && method === "POST") {
         const parsed = JSON.parse(String(init?.body ?? "{}")) as { password?: string };
+        loginPayload = parsed;
         if (parsed.password !== "valid-password-123") {
           return Promise.resolve(
             new Response(
@@ -292,5 +294,116 @@ describe("Phase 2 auth lifecycle UI", () => {
       await screen.findByRole("heading", { level: 1, name: "Sign in to DB Manager" }),
     ).toBeInTheDocument();
     expect(logoutCSRFHeader).toBe("csrf-session-token-xyz123");
+    expect(loginPayload).toEqual({ username: "admin", password: "valid-password-123" });
+    expect(screen.queryByLabelText("Database server")).not.toBeInTheDocument();
+  });
+});
+
+describe("Database sign-in", () => {
+  afterEach(() => {
+    resetCSRFToken();
+    vi.restoreAllMocks();
+  });
+
+  function mockDatabaseSignIn(servers: DatabaseLoginServer[]) {
+    const loginRequests: Array<{ body: unknown; csrf: string | null }> = [];
+    const user = {
+      id: "db-operator",
+      username: "DbOperator",
+      display_name: "DbOperator",
+      role: "operator",
+      is_active: true,
+      created_at: "2026-12-16T00:00:00Z",
+    };
+    let signedIn = false;
+    const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      switch (String(input)) {
+        case "/api/v1/auth/status":
+          return json({ bootstrapped: true, database_servers: servers });
+        case "/api/v1/auth/me":
+          return signedIn ? json({ user }) : json({ error: { message: "Sign in required" } }, 401);
+        case "/api/v1/auth/csrf":
+          return json({ csrf_token: "direct-csrf" });
+        case "/api/v1/auth/login":
+          loginRequests.push({
+            body: JSON.parse(String(init?.body)),
+            csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+          });
+          signedIn = true;
+          return json({ user, csrf_token: "session-csrf" });
+        case "/api/v1/auth/logout":
+          signedIn = false;
+          return json({ status: "signed_out" });
+        case "/api/v1/connections":
+          return json({ connections: [] });
+        case "/api/v1/health":
+          return json({ status: "ok", phase: 8, version: "1.0.0" });
+        case "/api/v1/ready":
+          return json({ status: "ready", storage: "ok" });
+        default:
+          return json({}, 404);
+      }
+    });
+    return loginRequests;
+  }
+
+  it("requires a server choice, retains the username case, and keeps DB sign-in after signout", async () => {
+    const user = userEvent.setup();
+    const requests = mockDatabaseSignIn([
+      { id: "server-one", name: "Operations" },
+      { id: "server-two", name: "Reporting" },
+    ]);
+    renderApp();
+
+    const server = await screen.findByLabelText("Database server");
+    const username = screen.getByLabelText("Database username");
+    const password = screen.getByLabelText("Database password");
+    const submit = screen.getByRole("button", { name: "Sign in" });
+    await user.type(username, "DbOperator");
+    await user.type(password, "fixture-password");
+    await user.click(submit);
+    expect(server).toHaveFocus();
+    expect(server).toHaveAccessibleDescription("Choose a database server.");
+    expect(requests).toHaveLength(0);
+
+    await user.selectOptions(server, "server-two");
+    await user.click(submit);
+    await screen.findByRole("heading", { name: "Database workspace" });
+    expect(requests).toEqual([{
+      body: { server_id: "server-two", username: "DbOperator", password: "fixture-password" },
+      csrf: "direct-csrf",
+    }]);
+
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText("Database server")).toHaveValue("");
+  });
+
+  it("selects a lone server and validates the database username length", async () => {
+    const user = userEvent.setup();
+    const requests = mockDatabaseSignIn([{ id: "only-server", name: "Operations" }]);
+    renderApp();
+
+    expect(await screen.findByLabelText("Database server")).toHaveValue("only-server");
+    const username = screen.getByLabelText("Database username");
+    await user.type(username, "Ä".repeat(81));
+    await user.type(screen.getByLabelText("Database password"), "fixture-password");
+    const submit = screen.getByRole("button", { name: "Sign in" });
+    await user.click(submit);
+    expect(username).toHaveFocus();
+    expect(username).toHaveAccessibleDescription("Enter a database username of 80 characters or fewer.");
+    expect(requests).toHaveLength(0);
+
+    await user.clear(username);
+    await user.type(username, "Ä".repeat(80));
+    await user.click(submit);
+    await screen.findByRole("heading", { name: "Database workspace" });
+    expect(requests).toEqual([{
+      body: { server_id: "only-server", username: "Ä".repeat(80), password: "fixture-password" },
+      csrf: "direct-csrf",
+    }]);
   });
 });

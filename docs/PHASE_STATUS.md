@@ -2,6 +2,14 @@
 
 This log tracks each implementation phase defined in [database-manager-implementation-plan.md](../database-manager-implementation-plan.md). Per Section 2, testing, linting, building for validation, and defect fixing happen exclusively inside each phase's **End-of-Phase Validation Window**.
 
+## Database account sign-in after the release candidate
+
+- Status is **Passed** for this change. `APP_AUTH_MODE=database` accepts database credentials for one configured target per session and skips administrator setup. SQL, transfers, and pinned transactions use the database session's identity. The login retains its credentials in memory until sign-out, expiry, or shutdown.
+- The Go race suite and vet passed for `cmd`, `internal`, `migrations`, `tests`, and `web`. Frontend lint, typecheck, production build, and all 29 tests passed. The OpenAPI document parsed and `git diff --check` passed.
+- Chromium sign-in, browsing, and keyboard sign-out passed against disposable MySQL 8.4 and MariaDB 11.4. The sign-in form and both table grids fit at 320, 768, and 1440 px in both themes. The two sessions could each browse their own target. Cross-session profile requests returned 403 and a signed-out session returned 401.
+- The live MySQL API check verified an authorized write, native rejection of the same write for a read-only account, CSV import and export, private downloads, and logout with an open transaction. SQLite contained no fixture passwords. The local Linux image passed its non-root, read-only filesystem smoke check with a mounted database server list and no bootstrap secret.
+- The LAN HTTP example binds the published app port to the configured private address. HTTP carries the user's database credentials on that network. Global limits bound aggregate work. Profile limits apply per database login in this mode. These checks used disposable data. Release publication and deployment remain pending.
+
 ## Phase 1 — Project foundation and application shell
 - Status: Passed
 - Implemented scope:

@@ -18,8 +18,14 @@ export interface UserView {
   created_at: string;
 }
 
+export interface DatabaseLoginServer {
+  id: string;
+  name: string;
+}
+
 export interface AuthStatusResponse {
   bootstrapped: boolean;
+  database_servers?: DatabaseLoginServer[];
 }
 
 export interface AuthSessionResponse {
@@ -396,6 +402,7 @@ export function setupAdmin(payload: {
 export function loginUser(payload: {
   username: string;
   password: string;
+  server_id?: string;
 }): Promise<AuthSessionResponse> {
   return requestJSON<AuthSessionResponse>("/api/v1/auth/login", {
     method: "POST",

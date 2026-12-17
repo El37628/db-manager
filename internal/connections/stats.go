@@ -68,6 +68,12 @@ func (r *PoolRegistry) WriteProfileVersion(ctx context.Context, actor storage.Us
 }
 
 func (s *Service) currentActor(ctx context.Context, actor storage.User) (storage.User, error) {
+	if s.DatabaseLoginEnabled() {
+		if _, err := s.databaseSessionProfile(actor, actor.ID); err != nil {
+			return storage.User{}, err
+		}
+		return actor, nil
+	}
 	current, err := s.repo.GetUserByID(ctx, actor.ID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return storage.User{}, ErrAccessDenied

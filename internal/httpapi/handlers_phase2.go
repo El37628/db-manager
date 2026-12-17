@@ -44,9 +44,13 @@ type userView struct {
 }
 
 func toUserView(u storage.User) userView {
+	username := u.Username
+	if strings.HasPrefix(u.ID, storage.DatabaseSessionPrefix) {
+		username = u.DisplayName
+	}
 	return userView{
 		ID:          u.ID,
-		Username:    u.Username,
+		Username:    username,
 		DisplayName: u.DisplayName,
 		Role:        u.Role,
 		IsActive:    u.IsActive,
@@ -94,7 +98,11 @@ func (d *phase2Deps) handleAuthStatus(c *gin.Context) {
 		WriteError(c, http.StatusInternalServerError, ErrInternal, "failed to read bootstrap status")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"bootstrapped": bootstrapped})
+	status := gin.H{"bootstrapped": bootstrapped}
+	if d.connSvc != nil && d.connSvc.DatabaseLoginEnabled() {
+		status["database_servers"] = d.connSvc.DatabaseLoginServers()
+	}
+	c.JSON(http.StatusOK, status)
 }
 
 func (d *phase2Deps) handleAuthCSRF(c *gin.Context) {
@@ -149,17 +157,19 @@ func (d *phase2Deps) handleLogin(c *gin.Context) {
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		ServerID string `json:"server_id"`
 	}
 	if !bindJSONBody(c, &req) {
 		return
 	}
-	res, err := d.authSvc.Login(
-		c.Request.Context(),
-		req.Username,
-		req.Password,
-		c.ClientIP(),
-		c.Request.UserAgent(),
-	)
+	ctx := c.Request.Context()
+	var res auth.AuthResult
+	var err error
+	if d.connSvc != nil && d.connSvc.DatabaseLoginEnabled() {
+		res, err = d.authSvc.LoginDatabase(ctx, req.ServerID, req.Username, req.Password, c.ClientIP(), c.Request.UserAgent())
+	} else {
+		res, err = d.authSvc.Login(ctx, req.Username, req.Password, c.ClientIP(), c.Request.UserAgent())
+	}
 	if err != nil {
 		d.recordAudit(c, "", "", "", "auth.login", "failed", start)
 		writeDomainError(c, err)
@@ -582,6 +592,10 @@ func writeDomainError(c *gin.Context, err error) {
 		WriteError(c, http.StatusNotFound, ErrNotFound, "requested resource was not found")
 	case errors.Is(err, connections.ErrPoolCapacityReached):
 		WriteError(c, http.StatusServiceUnavailable, ErrServiceUnavailable, "database connection pool capacity reached; retry shortly")
+	case errors.Is(err, connections.ErrDatabaseLoginCapacity):
+		WriteError(c, http.StatusServiceUnavailable, ErrServiceUnavailable, "database sign-in capacity reached; retry shortly")
+	case errors.Is(err, connections.ErrDatabaseLoginUnavailable):
+		WriteError(c, http.StatusBadGateway, ErrConnectionUnavailable, "could not connect to the configured database server")
 	case strings.Contains(err.Error(), "UNIQUE constraint failed"):
 		WriteError(c, http.StatusConflict, ErrConflict, "a record with that unique name already exists")
 	default:

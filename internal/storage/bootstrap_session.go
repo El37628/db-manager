@@ -12,10 +12,9 @@ func (r *Repository) CreateInitialUser(ctx context.Context, user User, session S
 		return false, err
 	}
 	defer tx.Rollback()
-	const insertUser = `INSERT INTO users (id, username, display_name, role, password_hash, is_active, created_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)`
-	result, err := tx.ExecContext(ctx, insertUser, user.ID, user.Username, user.DisplayName, user.Role,
-		user.PasswordHash, boolToInt(user.IsActive), formatTS(user.CreatedAt), formatTS(user.UpdatedAt))
+	const firstUser = insertUserColumns + ` SELECT ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM users WHERE id NOT GLOB ?)`
+	result, err := tx.ExecContext(ctx, firstUser, append(userArgs(user), databaseSessionPattern)...)
 	if err != nil {
 		return false, err
 	}

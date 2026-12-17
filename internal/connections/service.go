@@ -98,6 +98,7 @@ type Service struct {
 	requireVerifiedTLS bool
 	disableWrites      bool
 	now                func() time.Time
+	databaseLogin      *databaseLoginState
 }
 
 // ServiceOptions configures the connection service.
@@ -144,7 +145,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 
 // Create validates, encrypts optional password, and persists a new connection profile.
 func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput) (ProfileView, error) {
-	if actor.Role != storage.RoleAdmin {
+	if s.DatabaseLoginEnabled() || actor.Role != storage.RoleAdmin {
 		return ProfileView{}, ErrAccessDenied
 	}
 	profile, err := s.prepareProfile(ctx, actor.ID, in)
@@ -235,7 +236,7 @@ func (s *Service) prepareProfile(ctx context.Context, createdBy string, in Creat
 
 // Update modifies a connection profile (admin-only).
 func (s *Service) Update(ctx context.Context, actor storage.User, id string, in UpdateInput) (ProfileView, error) {
-	if actor.Role != storage.RoleAdmin {
+	if s.DatabaseLoginEnabled() || actor.Role != storage.RoleAdmin {
 		return ProfileView{}, ErrAccessDenied
 	}
 	existing, err := s.repo.GetConnectionProfile(ctx, id)
@@ -379,7 +380,7 @@ func (s *Service) Update(ctx context.Context, actor storage.User, id string, in 
 
 // Delete removes a connection profile (admin-only).
 func (s *Service) Delete(ctx context.Context, actor storage.User, id string) error {
-	if actor.Role != storage.RoleAdmin {
+	if s.DatabaseLoginEnabled() || actor.Role != storage.RoleAdmin {
 		return ErrAccessDenied
 	}
 	err := s.repo.DeleteConnectionProfile(ctx, id)
@@ -391,6 +392,13 @@ func (s *Service) Delete(ctx context.Context, actor storage.User, id string) err
 
 // ListForActor returns connection profiles visible to actor without secrets.
 func (s *Service) ListForActor(ctx context.Context, actor storage.User) ([]ProfileView, error) {
+	if s.DatabaseLoginEnabled() {
+		profile, err := s.GetForActor(ctx, actor, actor.ID)
+		if err != nil {
+			return nil, err
+		}
+		return []ProfileView{profile}, nil
+	}
 	var profiles []storage.ConnectionProfile
 	var err error
 	if actor.Role == storage.RoleAdmin {
@@ -421,6 +429,9 @@ func (s *Service) GetForActor(ctx context.Context, actor storage.User, id string
 
 // ResolveDialTarget verifies actor authorization, re-validates outbound network policy, and decrypts any saved secret.
 func (s *Service) ResolveDialTarget(ctx context.Context, actor storage.User, id string) (DialTarget, error) {
+	if s.DatabaseLoginEnabled() {
+		return s.databaseSessionDialTarget(ctx, actor, id, false)
+	}
 	p, err := s.authorizeProfile(ctx, actor, id)
 	if err != nil {
 		return DialTarget{}, err
@@ -453,6 +464,9 @@ func (s *Service) ResolveDialTarget(ctx context.Context, actor storage.User, id 
 
 // ResolveWriteDialTarget enforces write RBAC, non-read-only profile state, separate write identity, and network/TLS policy.
 func (s *Service) ResolveWriteDialTarget(ctx context.Context, actor storage.User, id string) (DialTarget, error) {
+	if s.DatabaseLoginEnabled() {
+		return s.databaseSessionDialTarget(ctx, actor, id, true)
+	}
 	p, grant, err := s.authorizeWriteProfile(ctx, actor, id)
 	if err != nil {
 		return DialTarget{}, err
@@ -502,6 +516,9 @@ func (s *Service) canActorWriteProfile(ctx context.Context, actor storage.User, 
 		(s.requireVerifiedTLS && p.TLSMode != "verify_full") {
 		return false
 	}
+	if s.DatabaseLoginEnabled() {
+		return actor.Role == storage.RoleOperator && actor.ID == p.ID
+	}
 	if actor.Role == storage.RoleAdmin {
 		return true
 	}
@@ -518,6 +535,10 @@ func (s *Service) canActorWriteProfile(ctx context.Context, actor storage.User, 
 func (s *Service) authorizeWriteProfile(ctx context.Context, actor storage.User, connectionID string) (storage.ConnectionProfile, storage.ConnectionGrant, error) {
 	if s.disableWrites {
 		return storage.ConnectionProfile{}, storage.ConnectionGrant{}, ErrWriteAccessDenied
+	}
+	if s.DatabaseLoginEnabled() {
+		profile, err := s.databaseSessionProfile(actor, connectionID)
+		return profile, storage.ConnectionGrant{}, err
 	}
 	p, err := s.repo.GetConnectionProfile(ctx, connectionID)
 	if err != nil {
@@ -547,7 +568,7 @@ func (s *Service) authorizeWriteProfile(ctx context.Context, actor storage.User,
 
 // GrantAccess assigns a connection profile grant to a user (admin-only).
 func (s *Service) GrantAccess(ctx context.Context, actor storage.User, connectionID, targetUserID, accessLevel string, allowWrite bool) (storage.ConnectionGrant, error) {
-	if actor.Role != storage.RoleAdmin {
+	if s.DatabaseLoginEnabled() || actor.Role != storage.RoleAdmin {
 		return storage.ConnectionGrant{}, ErrAccessDenied
 	}
 	if accessLevel != "viewer" && accessLevel != "operator" {
@@ -581,7 +602,7 @@ func (s *Service) GrantAccess(ctx context.Context, actor storage.User, connectio
 
 // ListGrants lists grants on connectionID (admin-only).
 func (s *Service) ListGrants(ctx context.Context, actor storage.User, connectionID string) ([]storage.ConnectionGrant, error) {
-	if actor.Role != storage.RoleAdmin {
+	if s.DatabaseLoginEnabled() || actor.Role != storage.RoleAdmin {
 		return nil, ErrAccessDenied
 	}
 	return s.repo.ListGrantsForConnection(ctx, connectionID)
@@ -589,13 +610,16 @@ func (s *Service) ListGrants(ctx context.Context, actor storage.User, connection
 
 // RevokeGrant removes a user's connection grant (admin-only).
 func (s *Service) RevokeGrant(ctx context.Context, actor storage.User, connectionID, targetUserID string) error {
-	if actor.Role != storage.RoleAdmin {
+	if s.DatabaseLoginEnabled() || actor.Role != storage.RoleAdmin {
 		return ErrAccessDenied
 	}
 	return s.repo.DeleteConnectionGrant(ctx, targetUserID, connectionID)
 }
 
 func (s *Service) authorizeProfile(ctx context.Context, actor storage.User, connectionID string) (storage.ConnectionProfile, error) {
+	if s.DatabaseLoginEnabled() {
+		return s.databaseSessionProfile(actor, connectionID)
+	}
 	p, err := s.repo.GetConnectionProfile(ctx, connectionID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {

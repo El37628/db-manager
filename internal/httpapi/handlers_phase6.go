@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -244,7 +245,19 @@ func (d *phase2Deps) handleJobDownload(c *gin.Context) {
 	defer file.Close()
 	c.Header("Content-Type", file.ContentType)
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
-	http.ServeContent(jobDownloadWriter{c.Writer}, c.Request, file.Name, time.Time{}, file)
+	http.ServeContent(jobDownloadWriter{c.Writer}, c.Request, file.Name, time.Time{}, jobDownloadReader{c.Request.Context(), file})
+}
+
+type jobDownloadReader struct {
+	ctx context.Context
+	io.ReadSeeker
+}
+
+func (r jobDownloadReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.ReadSeeker.Read(p)
 }
 
 type jobDownloadWriter struct {

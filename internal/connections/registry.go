@@ -136,6 +136,11 @@ func (r *PoolRegistry) GetOrOpen(ctx context.Context, actor storage.User, connec
 	if r.closed {
 		return nil, DialTarget{}, errors.New("pool registry is closed")
 	}
+	if r.svc.DatabaseLoginEnabled() {
+		if _, active := r.svc.DatabaseSessionContext(actor.ID); !active {
+			return nil, DialTarget{}, ErrAccessDenied
+		}
+	}
 
 	now := r.now()
 	if existing, ok := r.pools[key]; ok {

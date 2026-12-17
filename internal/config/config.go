@@ -98,6 +98,8 @@ type Config struct {
 	AllowLoopbackDB          bool
 	AllowedDBPorts           []int
 	ConnectionProfilesFile   string
+	AuthMode                 string
+	DatabaseServersFile      string
 	PoolMaxOpenPerProfile    int
 	PoolMaxGlobal            int
 	PoolIdleTTL              time.Duration
@@ -298,6 +300,20 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if v, ok := lookup("APP_CONNECTION_PROFILES_FILE"); ok {
 		cfg.ConnectionProfilesFile = strings.TrimSpace(v)
+	}
+	cfg.AuthMode = "managed"
+	if v, _ := lookup("APP_AUTH_MODE"); strings.TrimSpace(v) != "" {
+		cfg.AuthMode = strings.TrimSpace(v)
+	}
+	if cfg.AuthMode != "managed" && cfg.AuthMode != "database" {
+		return Config{}, errors.New("APP_AUTH_MODE must be managed or database")
+	}
+	if cfg.AuthMode == "database" {
+		v, _ := lookup("APP_DATABASE_SERVERS_FILE")
+		cfg.DatabaseServersFile = strings.TrimSpace(v)
+		if cfg.DatabaseServersFile == "" {
+			return Config{}, errors.New("APP_AUTH_MODE=database requires APP_DATABASE_SERVERS_FILE")
+		}
 	}
 
 	if secret, err := loadSecretValue(lookup, "APP_BOOTSTRAP_SECRET_FILE", "APP_BOOTSTRAP_SECRET"); err != nil {

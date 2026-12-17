@@ -57,6 +57,16 @@ paths:
                 properties:
                   bootstrapped:
                     type: boolean
+                    description: Always true when signing in with a database account.
+                  database_servers:
+                    type: array
+                    description: Approved servers when database sign-in is enabled.
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
   /auth/csrf:
     get:
       summary: Issue double-submit CSRF cookie and token
@@ -83,10 +93,25 @@ paths:
           description: Invalid bootstrap secret or CSRF token
         "409":
           description: Already bootstrapped
+        "404":
+          description: Setup endpoint is disabled in database sign-in mode
   /auth/login:
     post:
       summary: Sign in with username and password
       operationId: postLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string, format: password, writeOnly: true}
+                server_id:
+                  type: string
+                  description: Required in database sign-in mode. Use a server ID from the auth status response.
       responses:
         "200":
           description: Authenticated
@@ -938,7 +963,9 @@ components:
       type: object
       required: [connection_id, schema, table]
       properties:
-        connection_id: {type: string, format: uuid}
+        connection_id:
+          type: string
+          description: Connection identifier returned by the connections endpoint.
         schema: {type: string}
         table: {type: string}
     Job:
