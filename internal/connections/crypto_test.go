@@ -220,3 +220,113 @@ func TestConnectionPersistenceAcrossReopenAndCAPathSafety(t *testing.T) {
 		t.Fatalf("ResolveDialTarget with wrong master key got err=%v, want ErrSecretDecrypt", err)
 	}
 }
+
+func TestResolveWriteDialTargetPasswordResolution(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	key := testMasterKey()
+	now := time.Now().UTC()
+	admin := storage.User{
+		ID:           "admin-w",
+		Username:     "adminw",
+		DisplayName:  "Admin Write",
+		Role:         storage.RoleAdmin,
+		PasswordHash: "$argon2id$v=19$m=65536,t=3,p=2$c2FsdA$aGFzaA",
+		IsActive:     true,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+
+	netPol, err := policy.NewNetworkPolicy(policy.NetworkPolicyOptions{
+		AllowedCIDRs: []string{"192.0.2.0/24"},
+		AllowedPorts: []int{3306},
+	})
+	if err != nil {
+		t.Fatalf("NewNetworkPolicy failed: %v", err)
+	}
+
+	store, err := storage.Open(ctx, dataDir)
+	if err != nil {
+		t.Fatalf("storage.Open failed: %v", err)
+	}
+	defer store.Close()
+
+	repo := storage.NewRepository(store)
+	if err := repo.CreateUser(ctx, admin); err != nil {
+		t.Fatalf("CreateUser failed: %v", err)
+	}
+	svc, err := NewService(ServiceOptions{
+		Repo:      repo,
+		NetPolicy: netPol,
+		MasterKey: key,
+		DataDir:   dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+
+	// 1. Same write_username as read username with blank write_password reuses the saved read password.
+	sameUser, err := svc.Create(ctx, admin, CreateInput{
+		Name:          "same-user-reuse",
+		Dialect:       "mysql",
+		Host:          "192.0.2.20",
+		Port:          3306,
+		TLSMode:       "preferred",
+		Username:      "db_writer",
+		Password:      "shared-read-secret",
+		WriteUsername: "db_writer",
+		ReadOnly:      false,
+	})
+	if err != nil {
+		t.Fatalf("Create same-user profile failed: %v", err)
+	}
+	targetSame, err := svc.ResolveWriteDialTarget(ctx, admin, sameUser.ID)
+	if err != nil {
+		t.Fatalf("ResolveWriteDialTarget same user failed: %v", err)
+	}
+	if targetSame.Profile.Username != "db_writer" || targetSame.Password != "shared-read-secret" {
+		t.Fatalf("got (%q, %q), want (\"db_writer\", \"shared-read-secret\")", targetSame.Profile.Username, targetSame.Password)
+	}
+
+	// 2. Explicit write_password overrides the read password even when usernames match.
+	explicitPw := "explicit-write-secret"
+	updated, err := svc.Update(ctx, admin, sameUser.ID, UpdateInput{
+		WritePassword: &explicitPw,
+	})
+	if err != nil {
+		t.Fatalf("Update explicit write_password failed: %v", err)
+	}
+	if !updated.HasWritePassword {
+		t.Fatal("expected HasWritePassword=true after setting write_password")
+	}
+	targetExplicit, err := svc.ResolveWriteDialTarget(ctx, admin, sameUser.ID)
+	if err != nil {
+		t.Fatalf("ResolveWriteDialTarget explicit password failed: %v", err)
+	}
+	if targetExplicit.Password != explicitPw {
+		t.Fatalf("Password = %q, want %q", targetExplicit.Password, explicitPw)
+	}
+
+	// 3. Different write_username with blank write_password never reuses the read password.
+	diffUser, err := svc.Create(ctx, admin, CreateInput{
+		Name:          "diff-user-isolated",
+		Dialect:       "mysql",
+		Host:          "192.0.2.21",
+		Port:          3306,
+		TLSMode:       "preferred",
+		Username:      "db_reader",
+		Password:      "reader-only-secret",
+		WriteUsername: "db_admin",
+		ReadOnly:      false,
+	})
+	if err != nil {
+		t.Fatalf("Create diff-user profile failed: %v", err)
+	}
+	targetDiff, err := svc.ResolveWriteDialTarget(ctx, admin, diffUser.ID)
+	if err != nil {
+		t.Fatalf("ResolveWriteDialTarget diff user failed: %v", err)
+	}
+	if targetDiff.Profile.Username != "db_admin" || targetDiff.Password != "" {
+		t.Fatalf("got (%q, %q), want (\"db_admin\", \"\")", targetDiff.Profile.Username, targetDiff.Password)
+	}
+}

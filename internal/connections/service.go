@@ -481,6 +481,11 @@ func (s *Service) ResolveWriteDialTarget(ctx context.Context, actor storage.User
 		if err != nil {
 			return DialTarget{}, err
 		}
+	} else if p.WriteUsername == p.Username && len(p.EncryptedSecret) > 0 {
+		password, err = DecryptSecret(s.masterKey, profileAAD(p.ID, p.Dialect, p.Host), p.EncryptedSecret, p.SecretNonce)
+		if err != nil {
+			return DialTarget{}, err
+		}
 	}
 	writeProfile := p
 	writeProfile.Username = p.WriteUsername

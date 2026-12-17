@@ -207,10 +207,23 @@ func ClassifyError(err error) *database.DomainError {
 	var mysqlErr *mysqldriver.MySQLError
 	if errors.As(err, &mysqlErr) {
 		switch mysqlErr.Number {
-		case 1045, 1044, 1142, 1143, 1227, 1698:
+		case 1045, 1698:
+			if strings.Contains(mysqlErr.Message, "using password: NO") {
+				return &database.DomainError{
+					Code:    database.ErrPermissionDenied,
+					Message: fmt.Sprintf("database authentication failed: no password was sent for this connection identity (code %d)", mysqlErr.Number),
+					Cause:   err,
+				}
+			}
 			return &database.DomainError{
 				Code:    database.ErrPermissionDenied,
-				Message: fmt.Sprintf("database rejected credentials or lacked required privileges (code %d)", mysqlErr.Number),
+				Message: fmt.Sprintf("database authentication failed: check the configured username, password, and allowed client host (code %d)", mysqlErr.Number),
+				Cause:   err,
+			}
+		case 1044, 1142, 1143, 1227:
+			return &database.DomainError{
+				Code:    database.ErrPermissionDenied,
+				Message: fmt.Sprintf("database account lacked required privileges for this operation (code %d)", mysqlErr.Number),
 				Cause:   err,
 			}
 		case 1205, 1317, 3024, 1969:

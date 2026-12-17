@@ -66,10 +66,10 @@ type ForeignKeyInfo struct {
 
 // TableMetadata aggregates structure details for one table or view.
 type TableMetadata struct {
-	Schema     string           `json:"schema"`
-	Table      TableSummary     `json:"table"`
-	Columns    []ColumnInfo     `json:"columns"`
-	Indexes    []IndexInfo      `json:"indexes"`
+	Schema      string           `json:"schema"`
+	Table       TableSummary     `json:"table"`
+	Columns     []ColumnInfo     `json:"columns"`
+	Indexes     []IndexInfo      `json:"indexes"`
 	ForeignKeys []ForeignKeyInfo `json:"foreign_keys"`
 }
 

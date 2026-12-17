@@ -417,8 +417,12 @@ export function ConnectionFormDialog({
                 />
                 <p id="conn-write-pass-hint" className="text-xs text-ink-secondary">
                   {editing?.has_write_password
-                    ? "Encrypted separately via AES-GCM. Leave blank to keep existing write password."
-                    : "Encrypted separately via AES-GCM with a distinct write-mode key binding."}
+                    ? "Write password saved (encrypted via AES-GCM). Leave blank to keep it."
+                    : writeUsername.trim() !== "" &&
+                        writeUsername.trim() === username.trim() &&
+                        (Boolean(editing?.has_saved_password) || Boolean(password))
+                      ? "Matches the read username above. Leave blank to reuse its saved password, or enter a separate write password."
+                      : "Enter the write user's database password unless that account has no password. A different write user does not reuse the read password."}
                 </p>
               </div>
             </div>

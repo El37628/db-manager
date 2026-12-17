@@ -40,6 +40,7 @@ import { useWorkspaceStore } from "@/stores/workspace-store";
 
 interface DiagnosticState {
   loading: boolean;
+  mode?: "read" | "write";
   result?: ConnectionDiagnostic;
   error?: string;
   requestId?: string;
@@ -84,13 +85,13 @@ export function ConnectionsPage() {
   const handleTest = async (conn: ConnectionProfileView, mode: "read" | "write" = "read") => {
     setDiagnostics((prev) => ({
       ...prev,
-      [conn.id]: { loading: true },
+      [conn.id]: { loading: true, mode },
     }));
     try {
       const result = await checkConnection(conn.id, mode);
       setDiagnostics((prev) => ({
         ...prev,
-        [conn.id]: { loading: false, result },
+        [conn.id]: { loading: false, mode, result },
       }));
       announce(
         `Connection ${conn.name} (${mode}) verified (${result.dialect} ${result.version})`,
@@ -103,7 +104,7 @@ export function ConnectionsPage() {
       const requestId = err instanceof ApiClientError ? err.requestId : undefined;
       setDiagnostics((prev) => ({
         ...prev,
-        [conn.id]: { loading: false, error: msg, requestId },
+        [conn.id]: { loading: false, mode, error: msg, requestId },
       }));
       announce(`Connection check failed for ${conn.name}`);
     }
@@ -262,6 +263,9 @@ export function ConnectionsPage() {
                             <span className="font-mono text-xs text-ink">
                               <bdi>{conn.write_username}</bdi>
                             </span>
+                            {!conn.has_write_password && conn.write_username !== conn.username ? (
+                              <span className="text-warning-fg"> (no write password saved)</span>
+                            ) : null}
                           </>
                         ) : null}
                       </CardDescription>
@@ -353,7 +357,11 @@ export function ConnectionsPage() {
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="flex items-center gap-1.5 text-xs font-medium text-success-fg">
                             <CheckCircle2 className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                            <span>Connected cleanly</span>
+                            <span>
+                              {diag.mode === "write"
+                                ? "Connected cleanly (write identity)"
+                                : "Connected cleanly"}
+                            </span>
                           </span>
                           <span className="font-mono text-xs text-ink-secondary tabular-nums">
                             {diag.result.latency_ms} ms
