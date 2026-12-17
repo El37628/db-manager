@@ -37,19 +37,46 @@ func (r *PoolRegistry) Stats() PoolStats {
 
 // ReadProfileVersion checks authorization for an already-authenticated metadata request without dialing.
 func (r *PoolRegistry) ReadProfileVersion(ctx context.Context, actor storage.User, connectionID string) (time.Time, error) {
-	current, err := r.svc.repo.GetUserByID(ctx, actor.ID)
-	if errors.Is(err, storage.ErrNotFound) {
-		return time.Time{}, ErrAccessDenied
-	}
+	current, err := r.svc.currentActor(ctx, actor)
 	if err != nil {
 		return time.Time{}, err
-	}
-	if !current.IsActive || current.Role != actor.Role {
-		return time.Time{}, ErrAccessDenied
 	}
 	profile, err := r.svc.authorizeProfile(ctx, current, connectionID)
 	if err != nil {
 		return time.Time{}, err
 	}
+	if _, err := r.svc.validateTLSMode(profile.TLSMode); err != nil {
+		return time.Time{}, err
+	}
 	return profile.UpdatedAt, nil
+}
+
+// WriteProfileVersion checks current authority before an existing pinned transaction can run or commit.
+func (r *PoolRegistry) WriteProfileVersion(ctx context.Context, actor storage.User, connectionID string) (time.Time, error) {
+	current, err := r.svc.currentActor(ctx, actor)
+	if err != nil {
+		return time.Time{}, err
+	}
+	profile, _, err := r.svc.authorizeWriteProfile(ctx, current, connectionID)
+	if err != nil || profile.ReadOnly || profile.WriteUsername == "" {
+		return time.Time{}, ErrWriteAccessDenied
+	}
+	if _, err := r.svc.validateTLSMode(profile.TLSMode); err != nil {
+		return time.Time{}, err
+	}
+	return profile.UpdatedAt, nil
+}
+
+func (s *Service) currentActor(ctx context.Context, actor storage.User) (storage.User, error) {
+	current, err := s.repo.GetUserByID(ctx, actor.ID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return storage.User{}, ErrAccessDenied
+	}
+	if err != nil {
+		return storage.User{}, err
+	}
+	if !current.IsActive || current.Role != actor.Role {
+		return storage.User{}, ErrAccessDenied
+	}
+	return current, nil
 }

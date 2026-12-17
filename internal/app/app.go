@@ -73,11 +73,24 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		return nil, fmt.Errorf("initialize auth service: %w", err)
 	}
 
+	if cfg.Production {
+		bootstrapped, err := authSvc.IsBootstrapped(ctx)
+		if err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("initialize production bootstrap: %w", err)
+		}
+		if !bootstrapped && cfg.BootstrapSecret == "" {
+			_ = store.Close()
+			return nil, errors.New("fresh production state requires a mounted bootstrap secret")
+		}
+	}
+
 	netPolicy, err := policy.NewNetworkPolicy(policy.NetworkPolicyOptions{
 		AllowedHosts:  cfg.AllowedDBHosts,
 		AllowedCIDRs:  cfg.AllowedDBCIDRs,
 		AllowedPorts:  cfg.AllowedDBPorts,
 		AllowLoopback: cfg.AllowLoopbackDB,
+		DenyLoopback:  cfg.Production,
 	})
 	if err != nil {
 		_ = store.Close()
@@ -85,10 +98,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 	}
 
 	connSvc, err := connections.NewService(connections.ServiceOptions{
-		Repo:      repo,
-		NetPolicy: netPolicy,
-		MasterKey: cfg.MasterKey,
-		DataDir:   store.DataDir(),
+		Repo:               repo,
+		NetPolicy:          netPolicy,
+		MasterKey:          cfg.MasterKey,
+		DataDir:            store.DataDir(),
+		RequireVerifiedTLS: cfg.Production,
+		DisableWrites:      cfg.Production && !cfg.ProductionAllowWrites,
 	})
 	if err != nil {
 		_ = store.Close()

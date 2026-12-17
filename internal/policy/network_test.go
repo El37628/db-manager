@@ -32,7 +32,7 @@ func TestNetworkPolicySSRFAndRebindingDefense(t *testing.T) {
 
 	pol, err := NewNetworkPolicy(NetworkPolicyOptions{
 		AllowedHosts:  []string{"allowed.db.internal", "mixed.db.internal"},
-		AllowedCIDRs:  []string{"198.51.100.0/24", "169.254.0.0/16", "fe80::/10"},
+		AllowedCIDRs:  []string{"198.51.100.0/24", "169.254.0.0/16", "fe80::/10", "100.100.100.0/24"},
 		AllowedPorts:  []int{3306, 3307},
 		AllowLoopback: false,
 		Resolver:      resolver,
@@ -46,6 +46,7 @@ func TestNetworkPolicySSRFAndRebindingDefense(t *testing.T) {
 		"169.254.169.254",
 		"fe80::1",
 		"fd00:ec2::254",
+		"100.100.100.200",
 		net.IPv4zero.String(), // unspecified IPv4 target must be rejected
 		"224.0.0.1",
 		"127.0.0.1",

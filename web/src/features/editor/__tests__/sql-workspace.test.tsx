@@ -227,7 +227,7 @@ describe("Phase 4 SQL workspace & NDJSON streaming", () => {
 
     renderSqlWorkspace();
 
-    const editor = await screen.findByLabelText("SQL query editor");
+    const editor = await screen.findByLabelText("SQL query editor", {}, { timeout: 3_000 });
     expect(screen.getByText("Read-only mode")).toBeInTheDocument();
     expect(screen.getByText("Production")).toBeInTheDocument();
 

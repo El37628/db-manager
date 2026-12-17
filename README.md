@@ -4,7 +4,7 @@ Self-hosted, production-first web administration workspace for MySQL and MariaDB
 
 ## Current Status
 
-**Phase 7 — Performance engineering and operational readiness** (see [Phase Status](docs/PHASE_STATUS.md) and the [implementation plan](database-manager-implementation-plan.md)).
+**Phase 8 — V1 release candidate** (see [Phase Status](docs/PHASE_STATUS.md) and the [implementation plan](database-manager-implementation-plan.md)).
 
 DB Manager includes authenticated connection profiles, a schema explorer, a virtualized table browser, an SQL workspace with bounded execution, and opt-in writes with separate database credentials. Open **Jobs** to export individual tables or views and to preview and import mapped CSV rows into InnoDB tables. See [Import and export jobs](docs/TRANSFER_JOBS.md) for format, scope, access and retention details.
 
@@ -26,9 +26,9 @@ go build -o bin/db-manager ./cmd/server
 APP_DATA_DIR=./data ./bin/db-manager
 ```
 
-### Phase 7 Validation Gate
+### Release Candidate Validation Gate
 ```bash
-./scripts/phase7-gate.sh
+./scripts/phase8-gate.sh
 ```
 
 ### Disposable Database Fixtures (Phase 2+)
@@ -44,5 +44,8 @@ docker compose --profile dbs up -d
 - [Threat Model & Security Checklist](docs/security/THREAT_MODEL.md)
 - [Performance Targets](docs/performance/README.md)
 - [Operational limits and diagnostics](docs/performance/OPERATIONS.md)
+- [Deployment and configuration](docs/DEPLOYMENT.md)
+- [State backup, upgrade and rollback](docs/UPGRADE.md)
+- [Release packaging and acceptance](docs/RELEASE.md)
 - [OpenAPI Specification](api/openapi.yaml)
 - [Phase Status Log](docs/PHASE_STATUS.md)

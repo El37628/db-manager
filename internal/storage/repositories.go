@@ -170,16 +170,26 @@ func (r *Repository) UpdateUser(ctx context.Context, id, displayName string, rol
 
 // CreateSession stores a hashed server-side session record.
 func (r *Repository) CreateSession(ctx context.Context, s Session) error {
+	return insertSession(ctx, r.db, s)
+}
+
+func insertSession(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, s Session) error {
 	const q = `
-INSERT INTO sessions (id, user_id, token_hash, csrf_token_hash, ip_address, user_agent, expires_at, last_seen_at, created_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+INSERT INTO sessions (id, user_id, token_hash, csrf_token_hash, ip_address, user_agent, expires_at, last_seen_at, created_at, revoked_at, rotated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	var revoked any
 	if s.RevokedAt != nil {
 		revoked = formatTS(*s.RevokedAt)
 	}
-	_, err := r.db.ExecContext(ctx, q,
+	rotatedAt := s.RotatedAt
+	if rotatedAt.IsZero() {
+		rotatedAt = s.CreatedAt
+	}
+	_, err := db.ExecContext(ctx, q,
 		s.ID, s.UserID, s.TokenHash, s.CSRFTokenHash, s.IPAddress, s.UserAgent,
-		formatTS(s.ExpiresAt), formatTS(s.LastSeenAt), formatTS(s.CreatedAt), revoked,
+		formatTS(s.ExpiresAt), formatTS(s.LastSeenAt), formatTS(s.CreatedAt), revoked, formatTS(rotatedAt),
 	)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
@@ -190,14 +200,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 // GetSessionByTokenHash fetches a session by its hashed token.
 func (r *Repository) GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error) {
 	const q = `
-SELECT id, user_id, token_hash, csrf_token_hash, ip_address, user_agent, expires_at, last_seen_at, created_at, revoked_at
+SELECT id, user_id, token_hash, csrf_token_hash, ip_address, user_agent, expires_at, last_seen_at, created_at, revoked_at, rotated_at
 FROM sessions WHERE token_hash = ?`
 	var s Session
-	var expRaw, seenRaw, createdRaw string
+	var expRaw, seenRaw, createdRaw, rotatedRaw string
 	var revokedRaw sql.NullString
 	err := r.db.QueryRowContext(ctx, q, tokenHash).Scan(
 		&s.ID, &s.UserID, &s.TokenHash, &s.CSRFTokenHash, &s.IPAddress, &s.UserAgent,
-		&expRaw, &seenRaw, &createdRaw, &revokedRaw,
+		&expRaw, &seenRaw, &createdRaw, &revokedRaw, &rotatedRaw,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
@@ -212,6 +222,9 @@ FROM sessions WHERE token_hash = ?`
 		return Session{}, err
 	}
 	if s.CreatedAt, err = parseTS(createdRaw); err != nil {
+		return Session{}, err
+	}
+	if s.RotatedAt, err = parseTS(rotatedRaw); err != nil {
 		return Session{}, err
 	}
 	if revokedRaw.Valid {
@@ -238,32 +251,6 @@ func (r *Repository) RevokeAllUserSessions(ctx context.Context, userID string, r
 	const q = `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`
 	if _, err := r.db.ExecContext(ctx, q, formatTS(revokedAt), userID); err != nil {
 		return fmt.Errorf("revoke user sessions: %w", err)
-	}
-	return nil
-}
-
-// TouchSession updates last_seen_at on an active session.
-func (r *Repository) TouchSession(ctx context.Context, id string, lastSeenAt time.Time) error {
-	const q = `UPDATE sessions SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL`
-	if _, err := r.db.ExecContext(ctx, q, formatTS(lastSeenAt), id); err != nil {
-		return fmt.Errorf("touch session: %w", err)
-	}
-	return nil
-}
-
-// RotateSession swaps token hashes and refreshes expiry for an active session.
-func (r *Repository) RotateSession(ctx context.Context, id, newTokenHash, newCSRFHash string, lastSeenAt, expiresAt time.Time) error {
-	const q = `
-UPDATE sessions
-SET token_hash = ?, csrf_token_hash = ?, last_seen_at = ?, expires_at = ?
-WHERE id = ? AND revoked_at IS NULL`
-	res, err := r.db.ExecContext(ctx, q, newTokenHash, newCSRFHash, formatTS(lastSeenAt), formatTS(expiresAt), id)
-	if err != nil {
-		return fmt.Errorf("rotate session: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
 	}
 	return nil
 }

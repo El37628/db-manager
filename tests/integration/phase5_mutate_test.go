@@ -626,6 +626,15 @@ func TestPhase5LiveMySQLAndMariaDBMutations(t *testing.T) {
 			}
 			var txSnap mutate.TxSessionSnapshot
 			_ = json.Unmarshal(recTxBegin.Body.Bytes(), &txSnap)
+			for _, req := range []mutate.WriteSQLPreviewRequest{
+				{Schema: "other_fixture", SQL: "INSERT INTO customers (account_code) VALUES ('SCOPE')", TxID: txSnap.TxID},
+				{Schema: "dbmanager_sandbox", SQL: "CREATE TABLE pinned_ddl_fixture (id INT)", TxID: txSnap.TxID},
+			} {
+				rec := p5DoRequest(router, opSess, http.MethodPost, "/api/v1/connections/"+dmlProf.ID+"/sql/write/preview", req)
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("invalid pinned preview = %d %s", rec.Code, rec.Body.String())
+				}
+			}
 
 			rbAcct := "P5-TX-RB-" + tg.suffix
 			rbSQL := fmt.Sprintf("INSERT INTO customers (account_code, display_name) VALUES ('%s', 'Tx Rollback Row')", rbAcct)
@@ -710,6 +719,64 @@ func TestPhase5LiveMySQLAndMariaDBMutations(t *testing.T) {
 			}
 			if _, err := dbWriteDirect.ExecContext(ctx, "DELETE FROM dbmanager_sandbox.customers WHERE account_code = ?", cmAcct); err != nil {
 				t.Fatalf("cleanup committed row %s: %v", cmAcct, err)
+			}
+
+			staleStatement := "INSERT INTO customers (account_code, display_name) VALUES ('STALE-APPROVAL', 'Approval Fixture')"
+			var stalePreview mutate.WriteSQLPreviewResponse
+			staleRec := p5DoRequest(router, opSess, http.MethodPost, "/api/v1/connections/"+dmlProf.ID+"/sql/write/preview", mutate.WriteSQLPreviewRequest{
+				Schema: "dbmanager_sandbox", SQL: staleStatement,
+			})
+			if json.Unmarshal(staleRec.Body.Bytes(), &stalePreview) != nil || stalePreview.ConfirmationToken == "" {
+				t.Fatalf("preview before profile revision = %d %s", staleRec.Code, staleRec.Body.String())
+			}
+			newName := dmlProf.Name + "-revised"
+			if _, err := connSvc.Update(ctx, admin, dmlProf.ID, connections.UpdateInput{Name: &newName}); err != nil {
+				t.Fatal(err)
+			}
+			staleExec := p5DoRequest(router, opSess, http.MethodPost, "/api/v1/connections/"+dmlProf.ID+"/sql/write/execute", mutate.WriteSQLExecuteRequest{
+				Schema: "dbmanager_sandbox", SQL: staleStatement, ConfirmationToken: stalePreview.ConfirmationToken,
+			})
+			if staleExec.Code != http.StatusForbidden {
+				t.Fatalf("stale profile confirmation = %d %s", staleExec.Code, staleExec.Body.String())
+			}
+			dbWriteDirect, _, err = poolReg.GetOrOpen(ctx, admin, dmlProf.ID, connections.PoolModeWrite)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var staleCount int
+			if err := dbWriteDirect.QueryRowContext(ctx, "SELECT COUNT(*) FROM dbmanager_sandbox.customers WHERE account_code = ?", "STALE-APPROVAL").Scan(&staleCount); err != nil || staleCount != 0 {
+				t.Fatalf("stale approval left %d rows, query error %v", staleCount, err)
+			}
+
+			tx3, err := mutateSvc.BeginTx(ctx, operator, dmlProf.ID, "revoke-begin", mutate.BeginTxRequest{Schema: "dbmanager_sandbox"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			revokedAccount := "P5-TX-RV-" + tg.suffix
+			stmt := fmt.Sprintf("INSERT INTO customers (account_code, display_name) VALUES ('%s', 'Revoked Row')", revokedAccount)
+			var confirmed mutate.WriteSQLPreviewResponse
+			previewRecorder := p5DoRequest(router, opSess, http.MethodPost, "/api/v1/connections/"+dmlProf.ID+"/sql/write/preview", mutate.WriteSQLPreviewRequest{
+				Schema: "dbmanager_sandbox", SQL: stmt, TxID: tx3.TxID,
+			})
+			if json.Unmarshal(previewRecorder.Body.Bytes(), &confirmed) != nil || confirmed.ConfirmationToken == "" {
+				t.Fatalf("preview before revocation = %d %s", previewRecorder.Code, previewRecorder.Body.String())
+			}
+			execRecorder := p5DoRequest(router, opSess, http.MethodPost, "/api/v1/connections/"+dmlProf.ID+"/sql/write/execute", mutate.WriteSQLExecuteRequest{
+				Schema: "dbmanager_sandbox", SQL: stmt, TxID: tx3.TxID, ConfirmationToken: confirmed.ConfirmationToken,
+			})
+			if execRecorder.Code != http.StatusOK {
+				t.Fatalf("execute before revocation = %d %s", execRecorder.Code, execRecorder.Body.String())
+			}
+			if err := connSvc.RevokeGrant(ctx, admin, dmlProf.ID, operator.ID); err != nil {
+				t.Fatal(err)
+			}
+			commitRecorder := p5DoRequest(router, opSess, http.MethodPost, "/api/v1/connections/"+dmlProf.ID+"/transactions/"+tx3.TxID+"/commit", nil)
+			if commitRecorder.Code != http.StatusForbidden {
+				t.Fatalf("commit after revocation = %d %s", commitRecorder.Code, commitRecorder.Body.String())
+			}
+			var revokedCount int
+			if err := dbWriteDirect.QueryRowContext(ctx, "SELECT COUNT(*) FROM dbmanager_sandbox.customers WHERE account_code = ?", revokedAccount).Scan(&revokedCount); err != nil || revokedCount != 0 {
+				t.Fatalf("revoked transaction left %d rows, query error %v", revokedCount, err)
 			}
 		})
 	}

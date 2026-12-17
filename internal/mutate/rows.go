@@ -71,6 +71,11 @@ type rowConfirmPayload struct {
 	OriginalValues map[string]CellInput `json:"original_values"`
 }
 
+type profileConfirmation struct {
+	Version time.Time `json:"profile_version"`
+	Request any       `json:"request"`
+}
+
 // PreviewRowMutation generates an exact SQL preview and single-use confirmation token for destructive deletes.
 func (s *Service) PreviewRowMutation(ctx context.Context, actor storage.User, connectionID string, req RowMutationPreviewRequest) (RowMutationPreviewResponse, error) {
 	cleanSchema, cleanTable, op, err := normalizeRowOpTarget(req.Schema, req.Table, req.Operation)
@@ -139,13 +144,14 @@ func (s *Service) PreviewRowMutation(ctx context.Context, actor storage.User, co
 			}
 		}
 		requiresConfirm = true
-		tok, err = s.signer.Issue(actor.ID, connectionID, "row.delete", cleanSchema+"."+cleanTable, rowConfirmPayload{
+		payload := rowConfirmPayload{
 			Schema:         cleanSchema,
 			Table:          cleanTable,
 			Operation:      "delete",
 			Identity:       req.Identity,
 			OriginalValues: req.OriginalValues,
-		})
+		}
+		tok, err = s.signer.Issue(actor.ID, connectionID, "row.delete", cleanSchema+"."+cleanTable, profileConfirmation{target.Profile.UpdatedAt, payload})
 		if err != nil {
 			return RowMutationPreviewResponse{}, err
 		}
@@ -324,17 +330,18 @@ func (s *Service) DeleteRow(ctx context.Context, actor storage.User, connectionI
 		return RowMutationResult{}, fmt.Errorf("%w: original_values must be supplied before row deletion", ErrInvalidMutation)
 	}
 	// Authorize write access BEFORE consuming single-use confirmation token.
-	db, _, err := s.poolReg.GetOrOpen(ctx, actor, connectionID, connections.PoolModeWrite)
+	db, target, err := s.poolReg.GetOrOpen(ctx, actor, connectionID, connections.PoolModeWrite)
 	if err != nil {
 		return RowMutationResult{}, err
 	}
-	if err := s.signer.VerifyAndConsume(req.ConfirmationToken, actor.ID, connectionID, "row.delete", expectedTarget, rowConfirmPayload{
+	payload := rowConfirmPayload{
 		Schema:         cleanSchema,
 		Table:          cleanTable,
 		Operation:      "delete",
 		Identity:       req.Identity,
 		OriginalValues: req.OriginalValues,
-	}); err != nil {
+	}
+	if err := s.signer.VerifyAndConsume(req.ConfirmationToken, actor.ID, connectionID, "row.delete", expectedTarget, profileConfirmation{target.Profile.UpdatedAt, payload}); err != nil {
 		s.recordAudit(requestID, actor.ID, connectionID, cleanSchema, "mutate.row_delete", "rejected", time.Since(start).Milliseconds())
 		return RowMutationResult{}, err
 	}

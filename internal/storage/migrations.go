@@ -42,15 +42,20 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		return err
 	}
 
-	applied, err := listAppliedMap(ctx, db)
+	applied, err := listAppliedMigrations(ctx, db)
 	if err != nil {
 		return err
 	}
 
-	for _, mf := range entries {
-		if applied[mf.version] {
-			continue
+	if len(applied) > len(entries) {
+		return fmt.Errorf("SQLite migration history is newer than this binary")
+	}
+	for i, entry := range applied {
+		if entry.Version != entries[i].version || entry.Name != entries[i].name {
+			return fmt.Errorf("SQLite migration history does not match this binary at version %04d", entry.Version)
 		}
+	}
+	for _, mf := range entries[len(applied):] {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %04d (%s): %w", mf.version, mf.name, err)
@@ -102,23 +107,28 @@ func loadMigrationFiles() ([]migrationFile, error) {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].version < out[j].version
 	})
+	for i, entry := range out {
+		if entry.version != i+1 {
+			return nil, fmt.Errorf("unexpected embedded migration version %04d", entry.version)
+		}
+	}
 	return out, nil
 }
 
-func listAppliedMap(ctx context.Context, db *sql.DB) (map[int]bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+func listAppliedMigrations(ctx context.Context, db *sql.DB) ([]MigrationRecord, error) {
+	rows, err := db.QueryContext(ctx, `SELECT version, name, applied_at FROM schema_migrations ORDER BY version`)
 	if err != nil {
 		return nil, fmt.Errorf("query applied migrations: %w", err)
 	}
 	defer rows.Close()
 
-	applied := make(map[int]bool)
+	var applied []MigrationRecord
 	for rows.Next() {
-		var v int
-		if err := rows.Scan(&v); err != nil {
-			return nil, fmt.Errorf("scan migration version: %w", err)
+		var entry MigrationRecord
+		if err := rows.Scan(&entry.Version, &entry.Name, &entry.AppliedAt); err != nil {
+			return nil, fmt.Errorf("scan migration history: %w", err)
 		}
-		applied[v] = true
+		applied = append(applied, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate applied migrations: %w", err)

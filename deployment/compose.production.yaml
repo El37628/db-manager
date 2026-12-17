@@ -1,0 +1,45 @@
+services:
+  db-manager:
+    image: ${DB_MANAGER_IMAGE:?Set an explicitly tested image digest}
+    restart: unless-stopped
+    env_file: ./app.env
+    environment:
+      APP_MASTER_KEY_FILE: /run/secrets/db_manager_key
+      APP_BOOTSTRAP_SECRET_FILE: /run/secrets/db_manager_bootstrap
+    ports:
+      - "127.0.0.1:8080:8080"
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1.0
+    mem_limit: 512m
+    pids_limit: 128
+    stop_grace_period: 30s
+    volumes:
+      - db-manager-state:/data
+    secrets:
+      - db_manager_key
+      - db_manager_bootstrap
+    networks:
+      - db-admin
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  db-manager-state:
+
+secrets:
+  db_manager_key:
+    file: ./secrets/master-key
+  db_manager_bootstrap:
+    file: ./secrets/bootstrap-secret
+
+networks:
+  db-admin:
+    external: true

@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +17,7 @@ const ADMIN_USER = {
   created_at: "2026-12-16T00:00:00Z",
 };
 
-function mockAuthenticatedShell(readyShouldFail = false) {
+function mockAuthenticatedShell(readyShouldFail = false, phase = 2) {
   return vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.endsWith("/api/v1/auth/status")) {
@@ -46,7 +46,7 @@ function mockAuthenticatedShell(readyShouldFail = false) {
     }
     if (url.endsWith("/api/v1/health")) {
       return Promise.resolve(
-        new Response(JSON.stringify({ status: "ok", phase: 2, version: "0.2.0-dev" }), {
+        new Response(JSON.stringify({ status: "ok", phase, version: "test-version" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -125,6 +125,19 @@ describe("Workspace shell", () => {
       expect(screen.getByText("Ready")).toBeInTheDocument();
     });
   });
+
+  it.each([[7, "Scheduled"], [8, "Active"]] as const)(
+    "reports the Phase 8 rollout for server phase %i as %s",
+    async (phase, label) => {
+      mockAuthenticatedShell(false, phase);
+      renderShell(["/"]);
+
+      const releasePhase = (await screen.findByText("Release hardening")).closest("li");
+      if (!releasePhase) throw new Error("Release hardening is missing from the rollout list");
+      await screen.findByText("Healthy");
+      expect(within(releasePhase).getByText(label)).toBeInTheDocument();
+    },
+  );
 
   it("toggles light and dark themes cleanly", async () => {
     const user = userEvent.setup();

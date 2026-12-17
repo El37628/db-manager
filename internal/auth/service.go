@@ -23,6 +23,7 @@ var (
 	ErrInvalidCredentials     = errors.New("invalid username or password")
 	ErrRateLimited            = errors.New("too many failed login attempts")
 	ErrUnauthenticated        = errors.New("authentication required")
+	ErrInvalidCSRF            = errors.New("invalid or missing CSRF token")
 	ErrInvalidInput           = errors.New("invalid account input")
 )
 
@@ -140,10 +141,18 @@ func (s *Service) Bootstrap(ctx context.Context, secret, username, displayName, 
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := s.repo.CreateUser(ctx, user); err != nil {
+	initial, err := s.newSession(user, ip, ua)
+	if err != nil {
 		return AuthResult{}, err
 	}
-	return s.issueSession(ctx, user, ip, ua)
+	created, err := s.repo.CreateInitialUser(ctx, user, initial.Session)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	if !created {
+		return AuthResult{}, ErrAlreadyBootstrapped
+	}
+	return initial, nil
 }
 
 // Login authenticates username/password with throttling and issues a new server-side session.
@@ -180,6 +189,17 @@ func (s *Service) Login(ctx context.Context, username, password, ip, ua string) 
 
 // Authenticate validates a raw session token and rotates tokens periodically.
 func (s *Service) Authenticate(ctx context.Context, rawSessionToken string) (AuthContext, error) {
+	return s.authenticate(ctx, rawSessionToken, nil)
+}
+
+// AuthenticateWithCSRF validates the submitted tokens before touching or rotating the session.
+func (s *Service) AuthenticateWithCSRF(ctx context.Context, rawSessionToken, headerToken, cookieToken string) (AuthContext, error) {
+	return s.authenticate(ctx, rawSessionToken, func(session storage.Session) bool {
+		return ValidateCSRF(session, headerToken, cookieToken)
+	})
+}
+
+func (s *Service) authenticate(ctx context.Context, rawSessionToken string, csrfCheck func(storage.Session) bool) (AuthContext, error) {
 	if strings.TrimSpace(rawSessionToken) == "" {
 		return AuthContext{}, ErrUnauthenticated
 	}
@@ -193,8 +213,8 @@ func (s *Service) Authenticate(ctx context.Context, rawSessionToken string) (Aut
 	}
 
 	now := s.now().UTC()
-	if sess.RevokedAt != nil || now.After(sess.ExpiresAt) || now.Sub(sess.LastSeenAt) > s.sessionIdleTTL {
-		_ = s.repo.RevokeSession(ctx, sess.ID, now)
+	sess.ExpiresAt = s.absoluteExpiry(sess)
+	if sess.RevokedAt != nil || !now.Before(sess.ExpiresAt) || now.Sub(sess.LastSeenAt) > s.sessionIdleTTL {
 		return AuthContext{}, ErrUnauthenticated
 	}
 
@@ -207,7 +227,10 @@ func (s *Service) Authenticate(ctx context.Context, rawSessionToken string) (Aut
 		return AuthContext{}, ErrUnauthenticated
 	}
 
-	if now.Sub(sess.LastSeenAt) >= sessionRotationAge {
+	if csrfCheck != nil && !csrfCheck(sess) {
+		return AuthContext{}, ErrInvalidCSRF
+	}
+	if now.Sub(sess.RotatedAt) >= sessionRotationAge {
 		newSessTok, err := GenerateRandomToken()
 		if err != nil {
 			return AuthContext{}, err
@@ -216,16 +239,18 @@ func (s *Service) Authenticate(ctx context.Context, rawSessionToken string) (Aut
 		if err != nil {
 			return AuthContext{}, err
 		}
-		newExp := now.Add(s.sessionTTL)
 		newSessHash := HashToken(newSessTok)
 		newCSRFHash := HashToken(newCSRFTok)
-		if err := s.repo.RotateSession(ctx, sess.ID, newSessHash, newCSRFHash, now, newExp); err != nil {
-			return AuthContext{}, ErrUnauthenticated
+		if err := s.repo.RotateSession(ctx, sess.ID, sess.TokenHash, newSessHash, newCSRFHash, now); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return AuthContext{}, ErrUnauthenticated
+			}
+			return AuthContext{}, err
 		}
 		sess.TokenHash = newSessHash
 		sess.CSRFTokenHash = newCSRFHash
 		sess.LastSeenAt = now
-		sess.ExpiresAt = newExp
+		sess.RotatedAt = now
 		return AuthContext{
 			User:                user,
 			Session:             sess,
@@ -236,7 +261,12 @@ func (s *Service) Authenticate(ctx context.Context, rawSessionToken string) (Aut
 	}
 
 	if now.Sub(sess.LastSeenAt) > time.Minute {
-		_ = s.repo.TouchSession(ctx, sess.ID, now)
+		if err := s.repo.TouchSession(ctx, sess.ID, sess.TokenHash, now); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return AuthContext{}, ErrUnauthenticated
+			}
+			return AuthContext{}, err
+		}
 		sess.LastSeenAt = now
 	}
 	return AuthContext{User: user, Session: sess}, nil
@@ -248,7 +278,7 @@ func (s *Service) StreamActor(ctx context.Context, initial storage.Session) (sto
 	session, err := s.repo.GetSessionByTokenHash(ctx, initial.TokenHash)
 	now := s.now().UTC()
 	if err != nil || session.ID != initial.ID || session.RevokedAt != nil ||
-		!now.Before(session.ExpiresAt) || now.Sub(session.LastSeenAt) > s.sessionIdleTTL {
+		!now.Before(s.absoluteExpiry(session)) || now.Sub(session.LastSeenAt) > s.sessionIdleTTL {
 		return storage.User{}, ErrUnauthenticated
 	}
 	user, err := s.repo.GetUserByID(ctx, session.UserID)
@@ -256,6 +286,16 @@ func (s *Service) StreamActor(ctx context.Context, initial storage.Session) (sto
 		return storage.User{}, ErrUnauthenticated
 	}
 	return user, nil
+}
+
+// Older releases extended the stored deadline during rotation. Honor the original
+// lifetime ceiling for sessions already present when this release starts.
+func (s *Service) absoluteExpiry(session storage.Session) time.Time {
+	originalDeadline := session.CreatedAt.Add(s.sessionTTL)
+	if originalDeadline.Before(session.ExpiresAt) {
+		return originalDeadline
+	}
+	return session.ExpiresAt
 }
 
 // ValidateCSRF checks both double-submit cookie equality and server-stored CSRF hash equality.
@@ -344,6 +384,17 @@ func (s *Service) ListUsers(ctx context.Context) ([]storage.User, error) {
 }
 
 func (s *Service) issueSession(ctx context.Context, user storage.User, ip, ua string) (AuthResult, error) {
+	result, err := s.newSession(user, ip, ua)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	if err := s.repo.CreateSession(ctx, result.Session); err != nil {
+		return AuthResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) newSession(user storage.User, ip, ua string) (AuthResult, error) {
 	sessTok, err := GenerateRandomToken()
 	if err != nil {
 		return AuthResult{}, err
@@ -365,10 +416,8 @@ func (s *Service) issueSession(ctx context.Context, user storage.User, ip, ua st
 		UserAgent:     ua,
 		ExpiresAt:     now.Add(s.sessionTTL),
 		LastSeenAt:    now,
+		RotatedAt:     now,
 		CreatedAt:     now,
-	}
-	if err := s.repo.CreateSession(ctx, sess); err != nil {
-		return AuthResult{}, err
 	}
 	return AuthResult{
 		User:         user,

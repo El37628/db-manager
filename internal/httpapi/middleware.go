@@ -46,8 +46,7 @@ func RecoveryMiddleware(logger *slog.Logger) gin.HandlerFunc {
 				logger.ErrorContext(c.Request.Context(), "http panic recovered",
 					"request_id", reqID,
 					"method", c.Request.Method,
-					"path", c.Request.URL.Path,
-					"panic", rec,
+					"route", c.FullPath(),
 				)
 				if !c.Writer.Written() {
 					WriteError(c, http.StatusInternalServerError, ErrInternal, "internal server error")
@@ -69,7 +68,7 @@ func LoggingMiddleware(logger *slog.Logger) gin.HandlerFunc {
 		logger.InfoContext(c.Request.Context(), "http request",
 			"request_id", reqID,
 			"method", c.Request.Method,
-			"path", c.Request.URL.Path,
+			"route", c.FullPath(),
 			"status", c.Writer.Status(),
 			"duration_ms", time.Since(start).Milliseconds(),
 			"bytes", c.Writer.Size(),
@@ -158,8 +157,3 @@ func CORSMiddleware(allowedOrigin string) gin.HandlerFunc {
 		c.Next()
 	}
 }
-
-// TODO(security): Phase 2 must add Argon2id user authentication, server-side sessions
-// using __Host- HttpOnly Secure SameSite=Lax cookies, CSRF synchronizer/double-submit
-// verification on state-changing requests, and per-route rate limiting before exposing
-// any non-health endpoints.

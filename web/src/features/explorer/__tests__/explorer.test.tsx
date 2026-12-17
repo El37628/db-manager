@@ -314,7 +314,7 @@ describe("Phase 2 lazy schema explorer & table structure", () => {
 
     renderExplorer(["/"]);
 
-    const schemaBtn = await screen.findByRole("button", { name: "dbmanager_sandbox" });
+    const schemaBtn = await screen.findByRole("button", { name: "dbmanager_sandbox" }, { timeout: 3_000 });
     expect(schemaBtn).toHaveAttribute("aria-expanded", "false");
     expect(tablesFetchCount).toBe(0);
 

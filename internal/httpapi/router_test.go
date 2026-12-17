@@ -12,7 +12,32 @@ import (
 	"testing/fstest"
 
 	"github.com/db-manager/db-manager/internal/observability"
+	"github.com/gin-gonic/gin"
 )
+
+func TestClientIPRequiresTrustedProxy(t *testing.T) {
+	router, err := NewRouter(RouterOptions{
+		Logger:         observability.NewLogger("error", "json", io.Discard),
+		TrustedProxies: []string{"192.0.2.10"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.GET("/test-client-ip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
+	for _, tc := range []struct{ peer, client string }{
+		{"192.0.2.10", "198.51.100.5"},
+		{"192.0.2.11", "192.0.2.11"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/test-client-ip", nil)
+		req.RemoteAddr = tc.peer + ":443"
+		req.Header.Set("X-Forwarded-For", "203.0.113.9, 198.51.100.5")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != tc.client {
+			t.Fatalf("client via %s = %d %q, want %s", tc.peer, rec.Code, rec.Body.String(), tc.client)
+		}
+	}
+}
 
 type stubReadyChecker struct {
 	err error

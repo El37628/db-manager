@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -260,7 +261,9 @@ func (s *Service) Stream(ctx context.Context, actor storage.User, queryID, reque
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_, _ = conn.ExecContext(cleanupCtx, "SET SESSION TRANSACTION READ WRITE")
+		if _, err := conn.ExecContext(cleanupCtx, "SET SESSION TRANSACTION READ WRITE"); err != nil {
+			discardReadConnection(conn)
+		}
 		_ = conn.Close()
 	}()
 
@@ -285,27 +288,14 @@ func (s *Service) Stream(ctx context.Context, actor storage.User, queryID, reque
 	}
 	caps := mysql.CapabilitiesFromVersion(version)
 
-	// Restore database context if we switch schema for this pinned session.
-	var prevDB sql.NullString
 	if attached.databaseName != "" && attached.databaseName != target.Profile.DefaultDatabase {
-		_ = conn.QueryRowContext(execCtx, "SELECT DATABASE()").Scan(&prevDB)
-		qSchema, qErr := mysql.QuoteIdentifier(attached.databaseName)
-		if qErr != nil {
-			errCode, errMessage = "bad_request", "invalid target schema identifier"
-			_ = writeNDJSONTerminal(w, flusher, &bytesSent, StreamTerminalEvent{
-				Type:                    "terminal",
-				Status:                  StatusFailed,
-				CancelState:             CancelStateNone,
-				DurationMS:              time.Since(start).Milliseconds(),
-				ErrorCode:               errCode,
-				ErrorMessage:            errMessage,
-				ServerOwnershipVerified: srvVerified,
-			})
-			return nil
-		}
-		if _, err := conn.ExecContext(execCtx, "USE "+qSchema); err != nil {
+		restore, err := useReadSchema(execCtx, conn, attached.databaseName)
+		if err != nil {
 			domErr := mysql.ClassifyError(err)
 			errCode, errMessage = string(domErr.Code), domErr.Message
+			if errors.Is(err, mysql.ErrInvalidIdentifier) {
+				errCode, errMessage = "bad_request", "invalid target schema identifier"
+			}
 			_ = writeNDJSONTerminal(w, flusher, &bytesSent, StreamTerminalEvent{
 				Type:                    "terminal",
 				Status:                  StatusFailed,
@@ -317,15 +307,7 @@ func (s *Service) Stream(ctx context.Context, actor storage.User, queryID, reque
 			})
 			return nil
 		}
-		defer func() {
-			if prevDB.Valid && prevDB.String != "" {
-				if qPrev, err := mysql.QuoteIdentifier(prevDB.String); err == nil {
-					cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					defer cancel()
-					_, _ = conn.ExecContext(cleanupCtx, "USE "+qPrev)
-				}
-			}
-		}()
+		defer restore()
 	}
 
 	// Defense-in-depth session read-only guard and server-side query timeout.
@@ -633,7 +615,9 @@ func (s *Service) Explain(ctx context.Context, actor storage.User, connectionID,
 	defer func() {
 		cleanupCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cCancel()
-		_, _ = conn.ExecContext(cleanupCtx, "SET SESSION TRANSACTION READ WRITE")
+		if _, err := conn.ExecContext(cleanupCtx, "SET SESSION TRANSACTION READ WRITE"); err != nil {
+			discardReadConnection(conn)
+		}
 		_ = conn.Close()
 	}()
 
@@ -648,24 +632,14 @@ func (s *Service) Explain(ctx context.Context, actor storage.User, connectionID,
 		dbName = target.Profile.DefaultDatabase
 	}
 	if cleanSchema != "" && cleanSchema != target.Profile.DefaultDatabase {
-		var prevDB sql.NullString
-		_ = conn.QueryRowContext(qCtx, "SELECT DATABASE()").Scan(&prevDB)
-		qSchema, err := mysql.QuoteIdentifier(cleanSchema)
+		restore, err := useReadSchema(qCtx, conn, cleanSchema)
 		if err != nil {
-			return ExplainResponse{}, err
-		}
-		if _, err := conn.ExecContext(qCtx, "USE "+qSchema); err != nil {
+			if errors.Is(err, mysql.ErrInvalidIdentifier) {
+				return ExplainResponse{}, err
+			}
 			return ExplainResponse{}, mysql.ClassifyError(err)
 		}
-		defer func() {
-			if prevDB.Valid && prevDB.String != "" {
-				if qPrev, err := mysql.QuoteIdentifier(prevDB.String); err == nil {
-					cleanupCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
-					defer cCancel()
-					_, _ = conn.ExecContext(cleanupCtx, "USE "+qPrev)
-				}
-			}
-		}()
+		defer restore()
 	}
 
 	_, _ = conn.ExecContext(qCtx, "SET SESSION TRANSACTION READ ONLY")
@@ -881,6 +855,42 @@ func readConnVersionAndID(ctx context.Context, conn *sql.Conn) (string, uint64, 
 	return ver, cid, nil
 }
 
+func useReadSchema(ctx context.Context, conn *sql.Conn, schema string) (restore func(), err error) {
+	quotedSchema, err := mysql.QuoteIdentifier(schema)
+	if err != nil {
+		return nil, err
+	}
+	var previous sql.NullString
+	if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&previous); err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "USE "+quotedSchema); err != nil {
+		discardReadConnection(conn)
+		return nil, err
+	}
+	return func() {
+		// USE cannot restore a session that started without a default schema.
+		if !previous.Valid {
+			discardReadConnection(conn)
+			return
+		}
+		quotedPrevious, err := mysql.QuoteIdentifier(previous.String)
+		if err != nil {
+			discardReadConnection(conn)
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if _, err := conn.ExecContext(cleanupCtx, "USE "+quotedPrevious); err != nil {
+			discardReadConnection(conn)
+		}
+	}, nil
+}
+
+func discardReadConnection(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+}
+
 func applySessionQueryTimeout(ctx context.Context, conn *sql.Conn, dialect database.Dialect, d time.Duration) {
 	if dialect == database.DialectMariaDB {
 		secs := d.Seconds()
@@ -900,11 +910,13 @@ func applySessionQueryTimeout(ctx context.Context, conn *sql.Conn, dialect datab
 func resetSessionQueryTimeout(conn *sql.Conn, dialect database.Dialect) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	stmt := "SET SESSION max_execution_time = 0"
 	if dialect == database.DialectMariaDB {
-		_, _ = conn.ExecContext(cleanupCtx, "SET SESSION max_statement_time = 0")
-		return
+		stmt = "SET SESSION max_statement_time = 0"
 	}
-	_, _ = conn.ExecContext(cleanupCtx, "SET SESSION max_execution_time = 0")
+	if _, err := conn.ExecContext(cleanupCtx, stmt); err != nil {
+		discardReadConnection(conn)
+	}
 }
 
 func encodeNDJSONLine(payload any) ([]byte, error) {

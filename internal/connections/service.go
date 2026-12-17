@@ -91,20 +91,24 @@ type DialTarget struct {
 
 // Service manages encrypted connection profiles, grants, and outbound network validation.
 type Service struct {
-	repo      *storage.Repository
-	netPolicy *policy.NetworkPolicy
-	masterKey []byte
-	certsDir  string
-	now       func() time.Time
+	repo               *storage.Repository
+	netPolicy          *policy.NetworkPolicy
+	masterKey          []byte
+	certsDir           string
+	requireVerifiedTLS bool
+	disableWrites      bool
+	now                func() time.Time
 }
 
 // ServiceOptions configures the connection service.
 type ServiceOptions struct {
-	Repo      *storage.Repository
-	NetPolicy *policy.NetworkPolicy
-	MasterKey []byte
-	DataDir   string
-	Now       func() time.Time
+	Repo               *storage.Repository
+	NetPolicy          *policy.NetworkPolicy
+	MasterKey          []byte
+	DataDir            string
+	RequireVerifiedTLS bool
+	DisableWrites      bool
+	Now                func() time.Time
 }
 
 // NewService constructs a connections Service.
@@ -128,11 +132,13 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		}
 	}
 	return &Service{
-		repo:      opts.Repo,
-		netPolicy: opts.NetPolicy,
-		masterKey: append([]byte(nil), opts.MasterKey...),
-		certsDir:  certsDir,
-		now:       nowFn,
+		repo:               opts.Repo,
+		netPolicy:          opts.NetPolicy,
+		masterKey:          append([]byte(nil), opts.MasterKey...),
+		certsDir:           certsDir,
+		requireVerifiedTLS: opts.RequireVerifiedTLS,
+		disableWrites:      opts.DisableWrites,
+		now:                nowFn,
 	}, nil
 }
 
@@ -150,7 +156,7 @@ func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput
 	if err != nil {
 		return ProfileView{}, err
 	}
-	tlsMode, err := validateTLSMode(in.TLSMode)
+	tlsMode, err := s.validateTLSMode(in.TLSMode)
 	if err != nil {
 		return ProfileView{}, err
 	}
@@ -218,7 +224,7 @@ func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput
 	if err := s.repo.CreateConnectionProfile(ctx, profile); err != nil {
 		return ProfileView{}, err
 	}
-	return ToProfileView(profile), nil
+	return toProfileView(profile, s.canActorWriteProfile(ctx, actor, profile)), nil
 }
 
 // Update modifies a connection profile (admin-only).
@@ -276,7 +282,7 @@ func (s *Service) Update(ctx context.Context, actor storage.User, id string, in 
 		existing.DefaultDatabase = dbName
 	}
 	if in.TLSMode != nil {
-		m, err := validateTLSMode(*in.TLSMode)
+		m, err := s.validateTLSMode(*in.TLSMode)
 		if err != nil {
 			return ProfileView{}, err
 		}
@@ -362,7 +368,7 @@ func (s *Service) Update(ctx context.Context, actor storage.User, id string, in 
 	if err := s.repo.UpdateConnectionProfile(ctx, existing); err != nil {
 		return ProfileView{}, err
 	}
-	return ToProfileView(existing), nil
+	return toProfileView(existing, s.canActorWriteProfile(ctx, actor, existing)), nil
 }
 
 // Delete removes a connection profile (admin-only).
@@ -413,6 +419,9 @@ func (s *Service) ResolveDialTarget(ctx context.Context, actor storage.User, id 
 	if err != nil {
 		return DialTarget{}, err
 	}
+	if _, err := s.validateTLSMode(p.TLSMode); err != nil {
+		return DialTarget{}, err
+	}
 	ips, err := s.netPolicy.ValidateAndResolve(ctx, p.Host, p.Port)
 	if err != nil {
 		return DialTarget{}, err
@@ -449,6 +458,9 @@ func (s *Service) ResolveWriteDialTarget(ctx context.Context, actor storage.User
 	if strings.TrimSpace(p.WriteUsername) == "" {
 		return DialTarget{}, ErrWriteIdentityRequired
 	}
+	if _, err := s.validateTLSMode(p.TLSMode); err != nil {
+		return DialTarget{}, err
+	}
 	ips, err := s.netPolicy.ValidateAndResolve(ctx, p.Host, p.Port)
 	if err != nil {
 		return DialTarget{}, err
@@ -475,7 +487,8 @@ func (s *Service) ResolveWriteDialTarget(ctx context.Context, actor storage.User
 }
 
 func (s *Service) canActorWriteProfile(ctx context.Context, actor storage.User, p storage.ConnectionProfile) bool {
-	if p.ReadOnly || strings.TrimSpace(p.WriteUsername) == "" {
+	if s.disableWrites || p.ReadOnly || strings.TrimSpace(p.WriteUsername) == "" ||
+		(s.requireVerifiedTLS && p.TLSMode != "verify_full") {
 		return false
 	}
 	if actor.Role == storage.RoleAdmin {
@@ -492,6 +505,9 @@ func (s *Service) canActorWriteProfile(ctx context.Context, actor storage.User, 
 }
 
 func (s *Service) authorizeWriteProfile(ctx context.Context, actor storage.User, connectionID string) (storage.ConnectionProfile, storage.ConnectionGrant, error) {
+	if s.disableWrites {
+		return storage.ConnectionProfile{}, storage.ConnectionGrant{}, ErrWriteAccessDenied
+	}
 	p, err := s.repo.GetConnectionProfile(ctx, connectionID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -613,6 +629,17 @@ func validateDialect(raw string) (string, error) {
 	}
 }
 
+func (s *Service) validateTLSMode(raw string) (string, error) {
+	mode, err := validateTLSMode(raw)
+	if err != nil {
+		return "", err
+	}
+	if s.requireVerifiedTLS && mode != "verify_full" {
+		return "", fmt.Errorf("%w: production targets require verify_full TLS", ErrInvalidProfile)
+	}
+	return mode, nil
+}
+
 func validateTLSMode(raw string) (string, error) {
 	m := strings.ToLower(strings.TrimSpace(raw))
 	if m == "" {
@@ -624,11 +651,6 @@ func validateTLSMode(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: tls_mode must be verify_full, verify_ca, or preferred", ErrInvalidProfile)
 	}
-}
-
-// ToProfileView maps a stored ConnectionProfile to its secret-free admin view DTO.
-func ToProfileView(p storage.ConnectionProfile) ProfileView {
-	return toProfileView(p, !p.ReadOnly && strings.TrimSpace(p.WriteUsername) != "")
 }
 
 func toProfileView(p storage.ConnectionProfile, canWrite bool) ProfileView {

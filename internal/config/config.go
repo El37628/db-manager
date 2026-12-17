@@ -28,7 +28,7 @@ const (
 	DefaultReadTimeout              = 30 * time.Second
 	DefaultWriteTimeout             = 60 * time.Second
 	DefaultIdleTimeout              = 120 * time.Second
-	DefaultVersion                  = "0.7.0-dev"
+	DefaultVersion                  = "1.0.0-rc.1"
 	DefaultSessionTTL               = 12 * time.Hour
 	DefaultSessionIdleTTL           = 2 * time.Hour
 	DefaultPoolMaxOpen              = 4
@@ -89,6 +89,8 @@ type Config struct {
 	BootstrapSecret          string
 	MasterKey                []byte
 	SecureCookies            bool
+	Production               bool
+	ProductionAllowWrites    bool
 	SessionTTL               time.Duration
 	SessionIdleTTL           time.Duration
 	AllowedDBHosts           []string
@@ -135,7 +137,18 @@ type Config struct {
 
 // LoadFromEnv reads configuration from environment variables with safe defaults.
 func LoadFromEnv() (Config, error) {
-	return LoadFromLookup(os.LookupEnv)
+	return LoadFromEnvWithVersion("")
+}
+
+// LoadFromEnvWithVersion uses the packaged version unless APP_VERSION is supplied.
+func LoadFromEnvWithVersion(version string) (Config, error) {
+	return LoadFromLookup(func(key string) (string, bool) {
+		value, present := os.LookupEnv(key)
+		if key == "APP_VERSION" && strings.TrimSpace(value) == "" && version != "" {
+			return version, true
+		}
+		return value, present
+	})
 }
 
 // LoadFromLookup reads and validates configuration from an explicit key-lookup function.
@@ -593,6 +606,10 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	if err := loadJobLimits(lookup, &cfg.JobLimits); err != nil {
+		return Config{}, err
+	}
+
+	if err := loadProduction(lookup, &cfg); err != nil {
 		return Config{}, err
 	}
 

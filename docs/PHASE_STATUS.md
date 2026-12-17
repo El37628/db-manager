@@ -272,3 +272,35 @@ This log tracks each implementation phase defined in [database-manager-implement
 - The entry JS chunk changed from 652.61 kB to 423.82 kB raw. In the 60-second workload, 3,373 pages completed. Idle container RSS was 20,016 KiB, full-workload native RSS reached 163,420 KiB after authentication, and cold container readiness including creation was 436 ms. Headless scroll frame p95 was 17.90 ms.
 - The optional 100M dataset and physical-device scroll testing were outside the measured gate. Cross-client tests measure HTTP SQL completion rather than rendered UI. Version details, measurements, commands and local evidence are in [Phase 7 benchmarks](performance/PHASE7_BENCHMARKS.md) and `.afk/phase7-artifacts/final/`.
 - Completion criteria satisfied. Local Phase 7 checkpoint on `afk/2026-12-16`.
+
+## Phase 8 — Security hardening, Docker packaging and V1 release
+
+- Status: `Blocked` on sanitized staging acceptance. The full local automated gate passed.
+- Implemented scope:
+  - Added production HTTPS and mounted-secret configuration, verified target TLS, explicit database and proxy trust, global read-only defaults and local query cancellation. Secured request logging and added deployment, incident response, and state recovery guides.
+  - Made initial administrator creation atomic. Session rotation now preserves the original absolute lifetime, validates CSRF before rotating, and runs independently of idle activity.
+  - Bound write confirmations to application lifetime and connection profile revision. Pinned transactions check current write authorization and schema, and reject DDL. Read and write pools contain changes to session schema.
+  - Added the versioned amd64/arm64 OCI build, SBOM and provenance attestations, dependency inventory, vulnerability scanning, checksums and optional offline signing. Kept production publication and access subject to approval.
+- Validation window started after implementation completed: yes.
+- Commands executed and results:
+  - `./scripts/phase8-gate.sh` passed end to end on the continuous rerun. This included static checks, ESLint, TypeScript, all 27 Vitest tests, the frontend build, Go formatting, vet, race checks, the embedded build, npm audit, Govulncheck, and 87,285 SQL fuzz executions. An earlier build retry recovered from a Docker Hub TLS handshake timeout while pulling the prior image.
+  - The DB integration suites and synthetic hotel acceptance passed on MySQL 8.4.9 and 8.0.46, and MariaDB 11.4.14 and 10.11.20. The hotel fixture exercised read-only browse and export, unauthorized write rejection, mapped import, audit metadata and complete transactional rollback.
+  - Chromium passed at 320, 768, and 1440 px in light and dark modes. Checked keyboard navigation and focus, 200% CSS zoom, browser history, download and import, SQL cancellation, and absence of unexpected console, HTTP and CSP errors.
+  - SQLite rejected incompatible histories and rolled back a failing migration. The prior image upgraded on a disposable state volume. `python3 tests/release/state_backup.py` verified a WAL snapshot, private permissions, recovery with every prior session revoked, and spool exclusion.
+  - Both packaged architectures passed non-root, read-only filesystem, readiness, persistent restart and graceful shutdown checks. The arm64 candidate ran under QEMU. The pinned Trivy scanner used one vulnerability database snapshot with zero high or critical results on each architecture. OCI digests, checksums and a disposable Ed25519 signature verified. The 21,752,832-byte OCI archive has manifest list digest `sha256:5fd52c52fd5123b7d92cda2eeeac4a8586b9c56eb1560bfb25b6c2a8e78a0898`.
+- Tests, benchmarks and security findings:
+  - The production-mode test rejected permissive TLS and write access. The TLS handshake tests accepted a trusted hostname and rejected an incorrect name or unknown issuer. The release regression also exercised proxy, SSRF, CSRF, response escaping, current grants, job and cursor authorization, and spreadsheet-safe CSV.
+  - The 100k, 1M and 10M workload and equivalent HTTP comparisons passed for DB Manager, phpMyAdmin, WhoDB and DbGate. On the local WSL2 host, HTTP 10M first-page p95 was 35.62, 92.69 and 162.43 ms at 1, 5 and 10 concurrent workers. The engine first and deep p95 were 3.36 and 3.97 ms. The 60-second soak completed 2,874 requests, and a 32,058,905-byte export reached 147.49 MiB/s. Chromium scroll p95 was 18.9 ms. Container readiness took 711 ms, idle RSS was 20,052 KiB, and the uncompressed root filesystem was 24,673,792 bytes. The measured single-worker request met the 100 ms aspirational target. The 100M and physical-device scroll workloads were outside this run.
+  - Reviewed the Go and production npm license inventories. They include MPL-2.0 for the MySQL driver and OFL-1.1 for the bundled fonts. Runtime Alpine components retain their upstream terms. Alpine documents support for the pinned 3.25 branch. [Alpine release branches](https://www.alpinelinux.org/releases/)
+- Defects fixed in validation:
+  - Repaired confirmation replay across restart and at expiry, stale approvals, pinned schema and DDL handling, and restoration of pooled connection state. Added a separate session rotation clock and restricted proxy IP trust to `X-Forwarded-For`. The static review also identified an additional cloud metadata endpoint, now blocked.
+  - Updated `filippo.io/edwards25519` to 1.1.1. Added the MySQL 8.0 foreign-key error codes to the import report without broadening database grants. [Go vulnerability report](https://pkg.go.dev/vuln/GO-2026-4503) · [MySQL error behavior](https://bugs.mysql.com/bug.php?id=96252)
+  - Allowed up to three seconds for the initial async reads in three frontend regressions and corrected a server cancellation assertion that assumed the target thread stayed open until the separate cancel request arrived. Simplified the pinned runtime CA dependency and corrected generated Docker tag casing.
+- Evidence: `.afk/phase8-artifacts/gate-8.log` records the passing run. `.afk/phase8-artifacts/full-rerun/` contains benchmark results, screenshots, OCI archive, checksums, test signature and scanner reports. Earlier attempt logs and recovery evidence remain under `.afk/phase8-artifacts/`.
+- Limitations and completion criteria:
+  - The hotel fixture was built from legacy Django models at `6934698` and uses fabricated records. A sanitized copy from an actual staging deployment was unavailable. The independent static code review was scoped to application boundaries. Deployment-environment review and owner sign-off are pending.
+  - The OCI candidate was built from the Phase 8 working tree based on `112dbfa` and carries a `-dirty` revision label. The Phase 8 changes were committed locally by request while staging acceptance remained pending.
+
+## Phase 9 — Optional post-V1 expansion
+
+- Status: `Not started`. The plan starts this phase after V1 acceptance and selection of a specific expansion.

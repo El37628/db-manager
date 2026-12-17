@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/db-manager/db-manager/internal/auth"
 	"github.com/db-manager/db-manager/internal/storage"
@@ -12,6 +14,7 @@ import (
 const (
 	ContextKeyAuthUser    = "auth_user"
 	ContextKeyAuthSession = "auth_session"
+	contextKeyRotatedCSRF = "rotated_csrf"
 	HeaderCSRFToken       = "X-CSRF-Token"
 
 	secureSessionCookieName = "__Host-dbm_session"
@@ -124,24 +127,33 @@ func RequireAuth(authSvc *auth.Service, cookies CookiePolicy) gin.HandlerFunc {
 			return
 		}
 
-		authCtx, err := authSvc.Authenticate(c.Request.Context(), rawToken)
+		var authCtx auth.AuthContext
+		if isStateChangingMethod(c.Request.Method) {
+			headerToken := c.GetHeader(HeaderCSRFToken)
+			cookieToken, _ := c.Cookie(cookies.csrfCookieName())
+			authCtx, err = authSvc.AuthenticateWithCSRF(c.Request.Context(), rawToken, headerToken, cookieToken)
+		} else {
+			authCtx, err = authSvc.Authenticate(c.Request.Context(), rawToken)
+		}
 		if err != nil {
-			cookies.clearSessionCookies(c)
-			WriteError(c, http.StatusUnauthorized, ErrUnauthorized, "session is invalid or expired")
+			switch {
+			case errors.Is(err, auth.ErrInvalidCSRF):
+				WriteError(c, http.StatusForbidden, ErrPermissionDenied, "invalid or missing CSRF token")
+			case errors.Is(err, auth.ErrUnauthenticated):
+				// A concurrent request may already have installed replacement cookies.
+				WriteError(c, http.StatusUnauthorized, ErrUnauthorized, "session is invalid or expired")
+			default:
+				WriteError(c, http.StatusServiceUnavailable, ErrServiceUnavailable, "session validation is unavailable")
+			}
 			return
 		}
 
-		if isStateChangingMethod(c.Request.Method) {
-			headerToken := c.GetHeader(HeaderCSRFToken)
-			cookieToken, err := c.Cookie(cookies.csrfCookieName())
-			if err != nil || !auth.ValidateCSRF(authCtx.Session, headerToken, cookieToken) {
-				WriteError(c, http.StatusForbidden, ErrPermissionDenied, "invalid or missing CSRF token")
-				return
-			}
-		}
-
 		if authCtx.Rotated {
-			cookies.setSessionCookies(c, authCtx.RotatedSessionToken, authCtx.RotatedCSRFToken)
+			remaining := authCtx.Session.ExpiresAt.Sub(authCtx.Session.LastSeenAt)
+			rotationCookies := cookies
+			rotationCookies.MaxAgeSecs = int((remaining + time.Second - 1) / time.Second)
+			rotationCookies.setSessionCookies(c, authCtx.RotatedSessionToken, authCtx.RotatedCSRFToken)
+			c.Set(contextKeyRotatedCSRF, authCtx.RotatedCSRFToken)
 		}
 
 		c.Set(ContextKeyAuthUser, authCtx.User)

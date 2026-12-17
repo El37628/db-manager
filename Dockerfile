@@ -1,5 +1,5 @@
 # Stage 1: Build frontend static assets
-FROM node:22-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS frontend
 WORKDIR /src/web
 
 COPY web/package.json web/package-lock.json ./
@@ -9,7 +9,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build static Go binary with embedded SPA
-FROM golang:1.26.12-alpine AS backend
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:d34389256c71ba781b9caf896befc399bc5327885fe91de8d3edf449a6c04b2c AS backend
 WORKDIR /src
 
 COPY go.mod go.sum ./
@@ -21,12 +21,25 @@ COPY migrations/ ./migrations/
 COPY web/embed.go ./web/embed.go
 COPY --from=frontend /src/web/dist ./web/dist
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/db-manager ./cmd/server
+ARG TARGETOS
+ARG TARGETARCH
+ARG APP_BUILD_VERSION=1.0.0-rc.1
+RUN --mount=type=cache,target=/root/.cache/go-build \
+  CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
+  go build -trimpath -ldflags="-s -w -X main.buildVersion=${APP_BUILD_VERSION}" -o /out/db-manager ./cmd/server
 
 # Stage 3: Minimal non-root runtime image (no Node.js runtime)
-FROM alpine:3.21
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
-RUN apk add --no-cache ca-certificates \
+ARG APP_BUILD_VERSION=1.0.0-rc.1
+ARG APP_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.title="DB Manager" \
+      org.opencontainers.image.version="$APP_BUILD_VERSION" \
+      org.opencontainers.image.revision="$APP_BUILD_REVISION" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+# The pinned Alpine root filesystem already ships ca-certificates-bundle.
+RUN test -s /etc/ssl/certs/ca-certificates.crt \
   && addgroup -g 10001 -S appgroup \
   && adduser -u 10001 -S -G appgroup -H -s /sbin/nologin appuser \
   && mkdir -p /data \

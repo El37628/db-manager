@@ -6,6 +6,8 @@ cd "$ROOT_DIR"
 scratch="$(mktemp -d)"
 project="db-manager-phase6-$$"
 image="db-manager:phase6-gate-$$"
+previous_image="db-manager:phase8-previous-$$"
+upgrade_volume="$project-upgrade"
 volume="$project-state"
 python_bin="${PHASE6_PYTHON:-$HOME/.pyenv/shims/python}"
 if [[ ! -x "$python_bin" ]]; then
@@ -23,8 +25,22 @@ export DEV_MYSQL_ROOT_PASSWORD="dev-only-root-pass"
 export DEV_MARIADB_ROOT_PASSWORD="dev-only-root-pass"
 
 compose() {
-  docker compose --project-name "$project" -f compose.yaml -f "$scratch/compose.override.yaml" --profile dbs "$@"
+  docker compose --project-name "$project" -f compose.yaml -f "$scratch/compose.override.yaml" "${hotel_overlay[@]}" --profile dbs "$@"
 }
+
+hotel_overlay=()
+if [[ "${DB_PHASE8_HOTEL:-}" == 1 ]]; then
+  hotel_overlay=(-f "$scratch/compose.hotel.yaml")
+  cat >"$scratch/compose.hotel.yaml" <<'YAML'
+services:
+  mysql-dev:
+    volumes:
+      - ./tests/fixtures/phase8-hotel.sql:/docker-entrypoint-initdb.d/03-phase8-hotel.sql:ro
+  mariadb-dev:
+    volumes:
+      - ./tests/fixtures/phase8-hotel.sql:/docker-entrypoint-initdb.d/03-phase8-hotel.sql:ro
+YAML
+fi
 
 cleanup() {
   if [[ -n "$server_pid" ]]; then
@@ -37,6 +53,10 @@ cleanup() {
   if [[ "$image_built" == true ]]; then
     docker volume rm "$volume" >/dev/null 2>&1 || true
     docker image rm "$image" >/dev/null 2>&1 || true
+  fi
+  if [[ "${DB_PHASE8_HOTEL:-}" == 1 ]]; then
+    docker volume rm "$upgrade_volume" >/dev/null 2>&1 || true
+    docker image rm "$previous_image" >/dev/null 2>&1 || true
   fi
   if [[ "$dist_snapshotted" == true ]]; then
     rm -rf web/dist
@@ -151,15 +171,23 @@ services:
     ports: !override
       - "127.0.0.1::3306"
 YAML
-compose_started=true
-compose up -d --wait mysql-dev mariadb-dev
-mysql_addr="$(compose port mysql-dev 3306)"
-mariadb_addr="$(compose port mariadb-dev 3306)"
-test "${mysql_addr%:*}" = 127.0.0.1
-test "${mariadb_addr%:*}" = 127.0.0.1
-export TEST_MYSQL_PORT="${mysql_addr##*:}"
-export TEST_MARIADB_PORT="${mariadb_addr##*:}"
-docker inspect --format '{{.Config.Image}} {{.Id}}' "$(compose ps -q mysql-dev)" "$(compose ps -q mariadb-dev)"
+start_fixtures() {
+  local mysql_addr mariadb_addr
+  compose_started=true
+  compose up -d --wait mysql-dev mariadb-dev
+  mysql_addr="$(compose port mysql-dev 3306)"
+  mariadb_addr="$(compose port mariadb-dev 3306)"
+  test "${mysql_addr%:*}" = 127.0.0.1
+  test "${mariadb_addr%:*}" = 127.0.0.1
+  export TEST_MYSQL_PORT="${mysql_addr##*:}"
+  export TEST_MARIADB_PORT="${mariadb_addr##*:}"
+  for server in mysql-dev mariadb-dev; do
+    docker inspect --format '{{.Config.Image}} {{.Id}}' "$(compose ps -q "$server")"
+  done
+  compose exec -T mysql-dev sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -Nse "SELECT VERSION()"'
+  compose exec -T mariadb-dev sh -c 'MYSQL_PWD=$MARIADB_ROOT_PASSWORD mariadb -uroot -Nse "SELECT VERSION()"'
+}
+start_fixtures
 
 echo "==> [5/7] Phases 2–6 live integration and Phase 3 benchmark regressions"
 DB_INTEGRATION=1 go test -race -count=1 -v ./tests/integration/...
@@ -228,5 +256,43 @@ for run in first restart; do
 done
 if [[ "${DB_MANAGER_EXTENDED_BENCHMARKS:-}" == phase7 ]]; then
   "$ROOT_DIR/scripts/phase7-container-sample.sh" "$image"
+fi
+if [[ "${DB_PHASE8_HOTEL:-}" == 1 ]]; then
+  echo "==> Prior image to candidate upgrade on a private disposable volume"
+  prior_revision="${PHASE8_PREVIOUS_REVISION:-112dbfab7f47279839c87adcacbc9818fcd67089}"
+  git archive "$prior_revision" | docker build -t "$previous_image" -
+  docker volume create "$upgrade_volume" >/dev/null
+  for phase in 7 8; do
+    upgrade_image="$image"
+    if [[ "$phase" == 7 ]]; then upgrade_image="$previous_image"; fi
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+      --tmpfs /tmp:size=32m -v "$upgrade_volume:/data" \
+      -e APP_LISTEN_ADDR=127.0.0.1:8080 --entrypoint sh "$upgrade_image" -eu -c '
+        if [ "$1" = 8 ]; then
+          test -s /data/app.db
+          test -d /data/spool
+        fi
+        /usr/local/bin/db-manager >/tmp/server.log 2>&1 &
+        pid=$!
+        trap "kill \"$pid\" 2>/dev/null || true" EXIT
+        for attempt in $(seq 1 60); do
+          if wget -qO- http://127.0.0.1:8080/api/v1/health | grep -F "\"phase\":$1" &&
+             wget -qO- http://127.0.0.1:8080/api/v1/ready | grep -q storage; then
+            kill -TERM "$pid"
+            wait "$pid"
+            exit 0
+          fi
+          sleep .2
+        done
+        cat /tmp/server.log
+        exit 1
+      ' sh "$phase"
+  done
+
+  echo "==> Compatibility regression on disposable MySQL 8.0 and MariaDB 10.11"
+  compose down -v --remove-orphans
+  export DEV_MYSQL_IMAGE=mysql:8.0 DEV_MARIADB_IMAGE=mariadb:10.11
+  start_fixtures
+  DB_INTEGRATION=1 go test -race -count=1 -v ./tests/integration/...
 fi
 echo "Phase 6 validation gate PASSED."

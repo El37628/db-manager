@@ -14,6 +14,8 @@ import (
 	"github.com/db-manager/db-manager/web"
 )
 
+var buildVersion string
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "db-manager error: %v\n", err)
@@ -22,7 +24,7 @@ func main() {
 }
 
 func run() error {
-	cfg, err := config.LoadFromEnv()
+	cfg, err := config.LoadFromEnvWithVersion(buildVersion)
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}

@@ -187,7 +187,10 @@ func (d *phase2Deps) handleLogout(c *gin.Context) {
 
 func (d *phase2Deps) handleMe(c *gin.Context) {
 	user, _ := currentAuthUser(c)
-	csrfTok, _ := c.Cookie(d.cookies.csrfCookieName())
+	csrfTok := c.GetString(contextKeyRotatedCSRF)
+	if csrfTok == "" {
+		csrfTok, _ = c.Cookie(d.cookies.csrfCookieName())
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"user":       toUserView(user),
 		"csrf_token": csrfTok,

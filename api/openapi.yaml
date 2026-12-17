@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DB Manager API
-  version: 0.7.0
+  version: 1.0.0-rc.1
   description: >
     Self-hosted MySQL/MariaDB administration API.
     Phase 5 adds separate write-mode identity/RBAC, optimistic-concurrency
@@ -9,6 +9,7 @@ info:
     and opt-in write SQL + bounded pinned transactions alongside Phases 1–4.
     Phase 6 adds bounded background table exports and mapped CSV imports.
     Phase 7 adds administrator diagnostics and request admission limits.
+    Phase 8 adds read-only production defaults and verified target TLS.
 servers:
   - url: /api/v1
     description: Same-origin API prefix

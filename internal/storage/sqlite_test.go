@@ -4,9 +4,136 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestSQLiteRefusesIncompatibleHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sql  string
+		args []any
+		want string
+	}{
+		{"future", "INSERT INTO schema_migrations VALUES (?, ?, ?)", []any{5, "0005_future.sql", "2030-01-01"}, "newer"},
+		{"missing", "DELETE FROM schema_migrations WHERE version = ?", []any{2}, "does not match"},
+		{"renamed", "UPDATE schema_migrations SET name = ? WHERE version = ?", []any{"0002_other.sql", 2}, "does not match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			state := t.TempDir()
+			store, err := Open(ctx, state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.db.ExecContext(ctx, tc.sql, tc.args...); err != nil {
+				_ = store.Close()
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(ctx, state)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				_ = reopened.Close()
+				t.Fatalf("Open error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSQLiteRollsBackFailedMigration(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// Simulate a Phase 5 state with a conflicting local index introduced out of band.
+	for _, stmt := range []string{
+		"ALTER TABLE sessions DROP COLUMN rotated_at",
+		"DROP INDEX idx_jobs_status_created",
+		"DROP INDEX idx_jobs_owner_created",
+		"ALTER TABLE jobs DROP COLUMN specification",
+		"ALTER TABLE jobs DROP COLUMN request_id",
+		"ALTER TABLE jobs DROP COLUMN committed_rows",
+		"ALTER TABLE jobs DROP COLUMN rejected_rows",
+		"ALTER TABLE jobs DROP COLUMN cancel_requested",
+		"CREATE INDEX idx_jobs_owner_created ON jobs(kind)",
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version IN (?, ?)", 3, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigrations(ctx, store.db); err == nil || !strings.Contains(err.Error(), "execute migration 0003") {
+		t.Fatalf("apply error = %v", err)
+	}
+	var count int
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = ?", "specification").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("failed migration left column count %d, query error %v", count, err)
+	}
+	applied, err := store.AppliedMigrations(ctx)
+	if err != nil || len(applied) != 2 {
+		t.Fatalf("applied migrations after failure = %+v, error %v", applied, err)
+	}
+	if _, err := store.db.ExecContext(ctx, "DROP INDEX idx_jobs_owner_created"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigrations(ctx, store.db); err != nil {
+		t.Fatalf("retry after repairing fixture: %v", err)
+	}
+}
+
+func TestSessionRotationMigrationBackfillsLegacyRows(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	user := User{ID: "operator", Username: "operator", DisplayName: "Operator", Role: RoleOperator, IsActive: true,
+		PasswordHash: "test-only-hash", CreatedAt: now, UpdatedAt: now}
+	repo := NewRepository(store)
+	if err := repo.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.db.ExecContext(ctx, "ALTER TABLE sessions DROP COLUMN rotated_at"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = ?", 4); err != nil {
+		t.Fatal(err)
+	}
+	lastSeenAt := now.Add(5 * time.Minute)
+	expiresAt := now.Add(time.Hour)
+	const insert = `INSERT INTO sessions
+		(id, user_id, token_hash, csrf_token_hash, expires_at, last_seen_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`
+	if _, err := store.db.ExecContext(ctx, insert, "session", user.ID, "token", "csrf",
+		formatTS(expiresAt), formatTS(lastSeenAt), formatTS(now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigrations(ctx, store.db); err != nil {
+		t.Fatal(err)
+	}
+	session, err := repo.GetSessionByTokenHash(ctx, "token")
+	if err != nil || !session.RotatedAt.Equal(now) || !session.LastSeenAt.Equal(lastSeenAt) || !session.ExpiresAt.Equal(expiresAt) {
+		t.Fatalf("migrated session rotation=%s last seen=%s expires=%s err=%v", session.RotatedAt, session.LastSeenAt, session.ExpiresAt, err)
+	}
+}
 
 func TestEnsurePrivateDirAndResolveUnderDir(t *testing.T) {
 	root := t.TempDir()
@@ -78,9 +205,10 @@ func TestSQLiteMigrationsAndPersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations failed: %v", err)
 	}
-	if len(migs) != 3 || migs[0].Version != 1 || migs[0].Name != "0001_initial_schema.sql" ||
+	if len(migs) != 4 || migs[0].Version != 1 || migs[0].Name != "0001_initial_schema.sql" ||
 		migs[1].Version != 2 || migs[1].Name != "0002_phase5_write_credentials.sql" ||
-		migs[2].Version != 3 || migs[2].Name != "0003_phase6_jobs.sql" {
+		migs[2].Version != 3 || migs[2].Name != "0003_phase6_jobs.sql" ||
+		migs[3].Version != 4 || migs[3].Name != "0004_session_rotation.sql" {
 		t.Fatalf("unexpected applied migrations: %+v", migs)
 	}
 

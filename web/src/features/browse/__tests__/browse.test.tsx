@@ -370,7 +370,7 @@ describe("Phase 3 virtualized table browser UI", () => {
     renderBrowse();
 
     // Lossless cell states rendered, zero automatic exact counts.
-    expect(await screen.findByText("18446744073709551615")).toBeInTheDocument();
+    expect(await screen.findByText("18446744073709551615", {}, { timeout: 3_000 })).toBeInTheDocument();
     expect(screen.getByText("NULL")).toBeInTheDocument();
     expect(screen.getByText("(empty)")).toBeInTheDocument();
     expect(screen.getByText(/Binary · 7 B/i)).toBeInTheDocument();

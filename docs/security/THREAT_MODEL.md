@@ -1,38 +1,36 @@
-# Threat Model & Security Verification Checklist (Phase 2)
+# DB Manager threat model
 
-**Scope:** Phase 1 HTTP/SQLite/SPA foundation plus Phase 2 authentication, RBAC, CSRF, encrypted credentials, outbound network policy, target DB pooling, TLS verification, and lazy schema discovery. Target data browsing, raw SQL, mutations, and import/export remain disabled until Phases 3–6.
+DB Manager serves one same-origin application backed by private SQLite state. Target MySQL and MariaDB credentials determine target privileges. HTTPS is terminated by the configured reverse proxy. Restrict ingress, egress and host access at deployment.
 
----
+| Boundary | Main risk | Controls |
+|---|---|---|
+| Browser and API | Session theft, CSRF, reflected or stored XSS | Secure host-only cookies under HTTPS, server-side expiry and revocation, CSRF on writes, strict CSP, React text escaping, and sanitized errors. |
+| Login and setup | Guessing, repeated expensive password verification | One-time bootstrap and Argon2id, bounded authentication admission, per-IP rate limit, and login failure windows. |
+| Connection registration and DNS | SSRF, DNS rebinding, accessing private infrastructure | Administrator-only registration, configured host/CIDR/port policy, validation of every resolved destination, pinned dial address, explicit egress firewall. |
+| Target credentials | Credential leakage, role bypass | AES-GCM bound to connection identity, separate read/write pools, per-profile grants, state directory and key ownership, verified target TLS in production. |
+| Browse and SQL | Unauthorized writes and unsafe SQL generation | Validated identifiers and parameters, bounded request and result sizes, read-only target grants, single-statement policy, cursor authentication. |
+| Write controls | Intent mismatch, stale rows and ambiguous transaction outcomes | Server-side role and profile checks, approval tied to the current profile revision, optimistic verification, pinned transactions and timeouts. Run DDL separately from pinned transactions. Generate a fresh preview after an application restart. |
+| Transfers | CSV formulas, import misuse, artifact exposure and exhaustion | Owner and grant checks, private quota and retention, spreadsheet-safe format, prepared import statements, bounds on workers/rows/uploads and immutable job scope. |
+| Release and backup | Untrusted images or restored active credentials | Pinned inputs, artifact checksums and attestations, verified backup, session revocation on restore, separate protected master key. |
+| Proxy forwarding | Forged client identity, origin access without the proxy | Explicit trusted-proxy addresses, loopback ingress and a private DB network. Keep application authentication even when using external access controls. |
 
-## 1. Entry Points, Trust Boundaries & Assets
+## Roles and target permissions
 
-| Entry Point / Boundary | Trust Level | Implemented Controls | Deferred Scope (`TODO(security)`) |
+| Operation | Viewer | Operator | Administrator |
 |---|---|---|---|
-| Auth bootstrap & login (`/api/v1/setup`, `/api/v1/auth/*`) | Untrusted client | One-time `APP_BOOTSTRAP_SECRET` (`subtle.ConstantTimeCompare`), Argon2id (`64 MiB`, `t=3`, `p=2`), dummy Argon2id timing protection, bounded sliding-window login throttling, per-IP token-bucket rate limiter, 12–128 char password policy. | `TODO(security)`: Optional OAuth/OIDC, MFA, and leaked-password corpus checking in future hardening. |
-| Sessions & CSRF | Untrusted browser | OS-random 256-bit tokens stored as SHA-256 hashes in SQLite, `__Host-` `HttpOnly` `Secure` `SameSite=Lax` cookies under HTTPS (`APP_SECURE_COOKIES`), idle + absolute expiry, periodic rotation, `LogoutAll` revoking all user sessions, double-submit + server-hash CSRF validation on all mutations. | `TODO(security)`: `APP_SECURE_COOKIES=false` fallback is strictly for local `127.0.0.1` HTTP dev/tests. |
-| Saved DB Credentials (`connection_profiles`) | Admin input -> SQLite | Optional passwords encrypted with AES-256-GCM + unique 12-byte random nonces + AAD (`id|dialect|host`) using 32-byte mounted `APP_MASTER_KEY_FILE`/`APP_MASTER_KEY`; fails closed if key missing; never returned in API JSON or logged. | `TODO(security)`: Key rotation command & multi-version key keyring in Phase 8. |
-| Outbound Target DB Connections (`policy.NetworkPolicy` + `mysql.OpenDB`) | Admin config -> Network | Host/port/CIDR allowlist, resolves DNS via `LookupIPAddr` and dials validated IP directly via `DialFunc` (prevents DNS rebinding), unconditionally blocks `0.0.0.0`, multicast, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, blocks loopback unless `APP_ALLOW_LOOPBACK_DB=true`, requires explicit policy for RFC1918 private networks. | `TODO(security)`: Container-level egress firewall policies documented in Phase 8. |
-| Target DB TLS & Driver | Network -> MySQL/MariaDB | `verify_full` (Min TLS 1.2 + CA + hostname) default; `verify_ca` (Min TLS 1.2 + CA verification without hostname check); `preferred` opt-in only; `multiStatements=false`, `interpolateParams=false`, `AllowAllFiles=false`, CA path contained via `storage.ResolveUnderDir` inside `certs/`. | Phase 5 adds separate write-mode DB identity pools. |
-| Authorization & Schema Cache | Authenticated users | Admin-only profile/user/grant/audit endpoints; viewers/operators scoped strictly to `connection_grants`; schema TTL cache keyed by `(connectionID, actorUserID, ...)` preventing cross-user privilege leakage. | Phase 3 adds browse/keyset cursor signing; Phase 4/5 add SQL & write authorization. |
-| Audit Trail (`audit_events`) | Internal SQLite | Records `request_id`, `actor_user_id`, `connection_id`, `database_name`, `operation_category`, `status`, `duration_ms` without storing passwords, tokens, SQL text, or cell values. | Phase 8 covers external log shipping and retention rotation. |
+| List, inspect, browse, read SQL and export | Assigned connections | Assigned connections | All connections |
+| Edit rows, import, write SQL and supported DDL | — | Assigned operator access with explicit write grant, applicable profile and target write permissions | Applicable profile and target write permissions |
+| Read, cancel or download transfers | Own, with current access | Own, with current access | Own, with current access |
+| Change connection profiles, grants and users | — | — | Allowed |
+| Read audit records and diagnostics | — | — | Allowed |
 
----
+Local cancellation stops the application workflow. The server may still complete an operation after a timeout or connection loss. Confirm the target outcome before repeating an ambiguous write.
 
-## 2. Phase 2 Security Verification Checklist
+The app stores unencrypted transfer data in its short-lived private spool and encrypted passwords in application state. Protect app state, the master key and any backups. Application audit events are metadata-only and a host administrator can modify local state. Use an authorized external collector when audit evidence must survive host compromise.
 
-- Confirm unauthenticated calls to `/api/v1/connections*`, `/api/v1/users*`, `/api/v1/audit` return `401 unauthorized`.
-- Confirm missing/mismatched `X-CSRF-Token` fails closed (`403`) on `POST /setup`, `POST /auth/login`, `POST /auth/logout`, and `POST/PATCH/DELETE /connections*`.
-- Confirm `viewer` / `operator` cannot access admin endpoints (`403`) or non-granted connections (`403`).
-- Confirm connection JSON payloads and `slog` output never contain plaintext passwords, hashes, session tokens, or raw SQL errors.
-- Confirm `NetworkPolicy` blocks `169.254.169.254`, `fe80::1`, default loopback, private ranges outside allowlist, and unauthorized ports.
-- Confirm `verify_full` rejects non-TLS / untrusted-cert MySQL/MariaDB connections safely.
-- Confirm `DeactivateUser` and `LogoutAll` revoke all active sessions immediately.
-- Confirm strict CSP (`script-src 'self'; style-src 'self'; font-src 'self'`) passes in Chromium with zero violations.
+## Incident response
 
-## 3. Phase 6 transfer boundaries
-
-Transfer routes use existing same-origin session authentication. Submission and cancellation also require CSRF. The owner and current connection grant are checked for job data, events and file access. Imports additionally require a separate write identity, live write authorization, and a mapped InnoDB target. Background workers recheck the stored connection version before execution. Imports recheck write authorization before committing.
-
-Uploads use a bounded multipart reader and private, opaque spool files. Worker, queue, row, upload, runtime, progress stream, download and shared-disk limits constrain resource use. The upload parser passes typed values as SQL parameters. Export downloads are attachments, and raw CSV is meant for machine processing. Spreadsheet-safe CSV alters potentially formula-like fields. See [Import and export jobs](../TRANSFER_JOBS.md) for format limits and restart behavior.
-
-The spool contains sensitive data during its short retention window. Run the application under its dedicated account and protect the state volume and any state backup. Logging and CSV error reports omit uploaded cell values and raw database errors.
+1. Restrict ingress or temporarily stop the app. Turn off production write access and revoke affected application sessions and database grants.
+2. Preserve a private state snapshot and the relevant proxy, app and database logs. Keep export contents and credentials out of incident messages.
+3. Identify connection and transaction IDs, confirm any ambiguous outcomes on the target, and rotate affected database credentials. Replace the state encryption key if its custody was lost.
+4. Restore service with audited read-only credentials and verify controls before restoring any writes.

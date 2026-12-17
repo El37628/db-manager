@@ -70,6 +70,11 @@ const PHASE_MODULES: PhaseModule[] = [
     name: "Operational readiness",
     scope: "Administrator diagnostics, bounded request admission and on-demand workspace views",
   },
+  {
+    phase: "Phase 8",
+    name: "Release hardening",
+    scope: "Deployment controls, container packaging and application state recovery",
+  },
 ];
 
 export function WorkspaceOverviewPage() {
@@ -179,7 +184,7 @@ export function WorkspaceOverviewPage() {
                 <div className="min-w-0 space-y-1">
                   <dt className="text-xs text-ink-secondary">Active phase</dt>
                   <dd className="font-mono text-sm font-medium text-ink tabular-nums">
-                    {healthQuery.data?.phase ?? 2}
+                    {healthQuery.data?.phase ?? "—"}
                   </dd>
                 </div>
               </dl>
@@ -229,7 +234,7 @@ export function WorkspaceOverviewPage() {
         <CardHeader>
           <CardTitle>Implementation rollout</CardTitle>
           <CardDescription>
-            Capabilities unlock strictly as each phase passes its validation gate.
+            The running server reports which phases are available.
           </CardDescription>
         </CardHeader>
         <CardContent>

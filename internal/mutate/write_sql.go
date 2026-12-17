@@ -198,11 +198,11 @@ func (s *Service) PreviewWriteSQL(ctx context.Context, actor storage.User, conne
 	if err != nil {
 		return WriteSQLPreviewResponse{}, err
 	}
-	dbName := strings.TrimSpace(req.Schema)
-	if dbName == "" {
-		dbName = target.Profile.DefaultDatabase
-	}
 	txID := strings.TrimSpace(req.TxID)
+	dbName, err := s.writeSQLSchema(actor, connectionID, txID, req.Schema, target.Profile.DefaultDatabase, cls)
+	if err != nil {
+		return WriteSQLPreviewResponse{}, err
+	}
 
 	warnings := make([]string, 0, 4)
 	if target.Profile.IsProduction {
@@ -213,20 +213,18 @@ func (s *Service) PreviewWriteSQL(ctx context.Context, actor storage.User, conne
 	}
 	if cls.IsDDL {
 		warnings = append(warnings, "DDL triggers an implicit commit in MySQL/MariaDB and cannot be rolled back.")
-		if txID != "" {
-			warnings = append(warnings, "Running DDL inside an open transaction will implicitly commit earlier uncommitted work.")
-		}
 	}
 
 	targetDesc := target.Profile.Name
 	if dbName != "" {
 		targetDesc += " (" + dbName + ")"
 	}
-	tok, err := s.signer.Issue(actor.ID, connectionID, "sql.write", dbName, writeSQLConfirmPayload{
+	payload := profileConfirmation{target.Profile.UpdatedAt, writeSQLConfirmPayload{
 		Schema:   dbName,
 		CleanSQL: cls.CleanSQL,
 		TxID:     txID,
-	})
+	}}
+	tok, err := s.signer.Issue(actor.ID, connectionID, "sql.write", dbName, payload)
 	if err != nil {
 		return WriteSQLPreviewResponse{}, err
 	}
@@ -255,23 +253,24 @@ func (s *Service) ExecuteWriteSQL(ctx context.Context, actor storage.User, conne
 		return WriteSQLExecuteResponse{}, err
 	}
 
-	dbName := strings.TrimSpace(req.Schema)
-	if dbName == "" {
-		dbName = target.Profile.DefaultDatabase
-	}
 	txID := strings.TrimSpace(req.TxID)
+	dbName, err := s.writeSQLSchema(actor, connectionID, txID, req.Schema, target.Profile.DefaultDatabase, cls)
+	if err != nil {
+		return WriteSQLExecuteResponse{}, err
+	}
 
-	if err := s.signer.VerifyAndConsume(req.ConfirmationToken, actor.ID, connectionID, "sql.write", dbName, writeSQLConfirmPayload{
+	payload := profileConfirmation{target.Profile.UpdatedAt, writeSQLConfirmPayload{
 		Schema:   dbName,
 		CleanSQL: cls.CleanSQL,
 		TxID:     txID,
-	}); err != nil {
+	}}
+	if err := s.signer.VerifyAndConsume(req.ConfirmationToken, actor.ID, connectionID, "sql.write", dbName, payload); err != nil {
 		s.recordAudit(requestID, actor.ID, connectionID, dbName, "sql.write", "rejected", time.Since(start).Milliseconds())
 		return WriteSQLExecuteResponse{}, err
 	}
 
 	if txID != "" {
-		return s.txMgr.ExecuteStatement(ctx, actor, connectionID, requestID, txID, cls, s.cfg.WriteTimeout)
+		return s.txMgr.ExecuteStatement(ctx, actor, connectionID, requestID, txID, dbName, cls, s.cfg.WriteTimeout)
 	}
 
 	wCtx, cancel := context.WithTimeout(ctx, s.cfg.WriteTimeout)
@@ -286,25 +285,16 @@ func (s *Service) ExecuteWriteSQL(ctx context.Context, actor storage.User, conne
 		_ = conn.Close()
 	}()
 
-	var prevDB sql.NullString
 	if dbName != "" && dbName != target.Profile.DefaultDatabase {
-		_ = conn.QueryRowContext(wCtx, "SELECT DATABASE()").Scan(&prevDB)
 		qSchema, qErr := mysql.QuoteIdentifier(dbName)
 		if qErr != nil {
 			return WriteSQLExecuteResponse{}, qErr
 		}
+		// Release the physical connection so a different schema cannot carry into the next request.
+		defer discardWriteConn(conn)
 		if _, useErr := conn.ExecContext(wCtx, "USE "+qSchema); useErr != nil {
 			return WriteSQLExecuteResponse{}, mysql.ClassifyError(useErr)
 		}
-		defer func() {
-			if prevDB.Valid && prevDB.String != "" {
-				if qPrev, err := mysql.QuoteIdentifier(prevDB.String); err == nil {
-					cleanCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
-					defer cCancel()
-					_, _ = conn.ExecContext(cleanCtx, "USE "+qPrev)
-				}
-			}
-		}()
 	}
 
 	_, _ = conn.ExecContext(wCtx, "SET SESSION TRANSACTION READ WRITE")
@@ -356,6 +346,27 @@ func (s *Service) ExecuteWriteSQL(ctx context.Context, actor storage.User, conne
 		TxState:                "none",
 		ImplicitCommitPossible: cls.IsDDL,
 	}, nil
+}
+
+func (s *Service) writeSQLSchema(actor storage.User, connectionID, txID, requested, fallback string, cls ClassifiedWriteStatement) (string, error) {
+	dbName := strings.TrimSpace(requested)
+	if txID == "" {
+		if dbName == "" {
+			dbName = fallback
+		}
+		return dbName, nil
+	}
+	tx, err := s.txMgr.Get(actor, connectionID, txID)
+	if err != nil {
+		return "", err
+	}
+	if tx.Status != "open" {
+		return "", ErrTxClosed
+	}
+	if dbName == "" {
+		dbName = tx.Schema
+	}
+	return dbName, validatePinnedStatement(dbName, tx.Schema, cls)
 }
 
 func applyWriteTimeout(ctx context.Context, conn *sql.Conn, dialect database.Dialect, d time.Duration) {

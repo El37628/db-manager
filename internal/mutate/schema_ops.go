@@ -31,8 +31,8 @@ func (s *Service) PreviewSchemaOp(ctx context.Context, actor storage.User, conne
 		return SchemaPreviewResponse{}, err
 	}
 
-	reqNormalized := normalizeSchemaReq(req)
-	tok, err := s.signer.Issue(actor.ID, connectionID, "schema."+string(built.op), built.target, reqNormalized)
+	payload := profileConfirmation{target.Profile.UpdatedAt, normalizeSchemaReq(req)}
+	tok, err := s.signer.Issue(actor.ID, connectionID, "schema."+string(built.op), built.target, payload)
 	if err != nil {
 		return SchemaPreviewResponse{}, err
 	}
@@ -65,7 +65,8 @@ func (s *Service) ApplySchemaOp(ctx context.Context, actor storage.User, connect
 	if strings.TrimSpace(req.ConfirmationText) != built.target {
 		return SchemaApplyResponse{}, fmt.Errorf("%w: confirmation_text must equal %q", ErrInvalidConfirmation, built.target)
 	}
-	if err := s.signer.VerifyAndConsume(req.ConfirmationToken, actor.ID, connectionID, "schema."+string(built.op), built.target, normalizeSchemaReq(req.SchemaOpRequest)); err != nil {
+	payload := profileConfirmation{target.Profile.UpdatedAt, normalizeSchemaReq(req.SchemaOpRequest)}
+	if err := s.signer.VerifyAndConsume(req.ConfirmationToken, actor.ID, connectionID, "schema."+string(built.op), built.target, payload); err != nil {
 		s.recordAudit(requestID, actor.ID, connectionID, built.schemaName, "schema."+string(built.op), "rejected", time.Since(start).Milliseconds())
 		return SchemaApplyResponse{}, err
 	}

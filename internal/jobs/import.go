@@ -442,7 +442,7 @@ func importRowIssue(err error) string {
 		return "null_not_allowed"
 	case 1264, 1265, 1292, 1364, 1366, 1406, 1690, 3140, 3141:
 		return "invalid_value"
-	case 1451, 1452:
+	case 1216, 1217, 1451, 1452:
 		return "foreign_key"
 	case 3819, 4025:
 		return "check_constraint"

@@ -57,9 +57,12 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 	r := gin.New()
 	r.HandleMethodNotAllowed = true
 
+	r.RemoteIPHeaders = []string{"X-Forwarded-For"}
 	if err := r.SetTrustedProxies(opts.TrustedProxies); err != nil {
 		return nil, err
 	}
+
+	r.TrustedPlatform = ""
 
 	var uploadLimit int64
 	if opts.JobService != nil {
@@ -81,7 +84,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 
 	version := opts.Version
 	if version == "" {
-		version = "0.7.0-dev"
+		version = "1.0.0-rc.1"
 	}
 
 	deps := &phase2Deps{
@@ -106,7 +109,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		v1.GET("/health", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
-				"phase":   7,
+				"phase":   8,
 				"version": version,
 			})
 		})

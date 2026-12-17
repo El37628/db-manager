@@ -14,13 +14,13 @@ import (
 )
 
 type confirmClaims struct {
-	ActorID     string `json:"a"`
-	ConnID      string `json:"c"`
-	Operation   string `json:"o"`
-	Target      string `json:"t"`
-	PayloadHash string `json:"h"`
-	Nonce       string `json:"n"`
-	ExpiresUnix int64  `json:"e"`
+	ActorID         string `json:"a"`
+	ConnID          string `json:"c"`
+	Operation       string `json:"o"`
+	Target          string `json:"t"`
+	PayloadHash     string `json:"h"`
+	Nonce           string `json:"n"`
+	ExpiresUnixNano int64  `json:"e"`
 }
 
 // ConfirmationSigner issues and single-use verifies HMAC-SHA256 tokens bound to actor, connection, target, and payload.
@@ -33,8 +33,7 @@ type ConfirmationSigner struct {
 	usedNonces map[string]time.Time
 }
 
-// NewConfirmationSigner creates a ConfirmationSigner derived from masterKey,
-// or generates an ephemeral 32-byte random key when masterKey is omitted.
+// NewConfirmationSigner binds signatures to this instance because consumed nonces live in memory.
 func NewConfirmationSigner(masterKey []byte, ttl time.Duration, now func() time.Time) (*ConfirmationSigner, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
@@ -42,20 +41,19 @@ func NewConfirmationSigner(masterKey []byte, ttl time.Duration, now func() time.
 	if now == nil {
 		now = time.Now
 	}
-	var derived []byte
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate ephemeral confirmation key: %w", err)
+	}
 	if len(masterKey) > 0 {
 		mac := hmac.New(sha256.New, masterKey)
-		mac.Write([]byte("db-manager:phase5:confirmation-signer-v1"))
-		derived = mac.Sum(nil)
-	} else {
-		derived = make([]byte, 32)
-		if _, err := rand.Read(derived); err != nil {
-			return nil, fmt.Errorf("generate ephemeral confirmation key: %w", err)
-		}
+		mac.Write([]byte("db-manager:confirmation-signer-v2"))
+		mac.Write(key)
+		key = mac.Sum(nil)
 	}
 
 	return &ConfirmationSigner{
-		key:        derived,
+		key:        key,
 		ttl:        ttl,
 		now:        now,
 		usedNonces: make(map[string]time.Time),
@@ -73,13 +71,13 @@ func (s *ConfirmationSigner) Issue(actorID, connID, operation, target string, pa
 		return "", fmt.Errorf("generate confirmation nonce: %w", err)
 	}
 	claims := confirmClaims{
-		ActorID:     actorID,
-		ConnID:      connID,
-		Operation:   operation,
-		Target:      target,
-		PayloadHash: pHash,
-		Nonce:       hex.EncodeToString(nonceBytes),
-		ExpiresUnix: s.now().UTC().Add(s.ttl).Unix(),
+		ActorID:         actorID,
+		ConnID:          connID,
+		Operation:       operation,
+		Target:          target,
+		PayloadHash:     pHash,
+		Nonce:           hex.EncodeToString(nonceBytes),
+		ExpiresUnixNano: s.now().Add(s.ttl).UnixNano(),
 	}
 	rawClaims, err := json.Marshal(claims)
 	if err != nil {
@@ -112,10 +110,6 @@ func (s *ConfirmationSigner) VerifyAndConsume(token, actorID, connID, operation,
 	if err := json.Unmarshal(rawClaims, &claims); err != nil {
 		return fmt.Errorf("%w: invalid confirmation claims", ErrInvalidConfirmation)
 	}
-	now := s.now().UTC()
-	if now.Unix() > claims.ExpiresUnix {
-		return fmt.Errorf("%w: confirmation token expired; generate a fresh preview", ErrInvalidConfirmation)
-	}
 	if claims.ActorID != actorID || claims.ConnID != connID || claims.Operation != operation || claims.Target != target {
 		return fmt.Errorf("%w: confirmation token does not match the active user, connection, or target", ErrInvalidConfirmation)
 	}
@@ -129,15 +123,20 @@ func (s *ConfirmationSigner) VerifyAndConsume(token, actorID, connID, operation,
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
+	expiry := time.Unix(0, claims.ExpiresUnixNano)
+	if !now.Before(expiry) {
+		return fmt.Errorf("%w: confirmation token expired; generate a fresh preview", ErrInvalidConfirmation)
+	}
 	for k, exp := range s.usedNonces {
-		if now.After(exp) {
+		if !now.Before(exp) {
 			delete(s.usedNonces, k)
 		}
 	}
 	if _, replayed := s.usedNonces[claims.Nonce]; replayed {
 		return ErrConfirmationReplayed
 	}
-	s.usedNonces[claims.Nonce] = time.Unix(claims.ExpiresUnix, 0).UTC()
+	s.usedNonces[claims.Nonce] = expiry
 	return nil
 }
 

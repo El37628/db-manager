@@ -3,6 +3,7 @@ package mutate
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,12 +18,13 @@ import (
 	"github.com/google/uuid"
 )
 
-const ddlImplicitWarning = "DDL triggers an implicit commit in MySQL/MariaDB and cannot be rolled back."
+const ddlImplicitWarning = "Run DDL outside pinned transactions because it commits preceding writes."
 
 type pinnedTx struct {
 	id             string
 	actorID        string
 	connectionID   string
+	profileVersion time.Time
 	schema         string
 	dialect        database.Dialect
 	conn           *sql.Conn
@@ -127,7 +129,7 @@ func (m *TxManager) Close() {
 		if s.status == "open" && s.conn != nil {
 			cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_, _ = s.conn.ExecContext(cleanCtx, "ROLLBACK")
-			_ = s.conn.Close()
+			discardWriteConn(s.conn)
 			cancel()
 			s.conn = nil
 			s.status = "rolled_back"
@@ -174,17 +176,7 @@ func (m *TxManager) Begin(ctx context.Context, actor storage.User, connectionID,
 		m.mu.Unlock()
 		return TxSessionSnapshot{}, ErrTxClosed
 	}
-	activeGlobal := 0
-	activeUser := 0
-	for _, s := range m.sessions {
-		if s.status == "open" {
-			activeGlobal++
-			if s.actorID == actor.ID {
-				activeUser++
-			}
-		}
-	}
-	if activeGlobal >= m.maxGlobal || activeUser >= m.maxPerUser {
+	if m.atCapacityLocked(actor.ID) {
 		m.mu.Unlock()
 		return TxSessionSnapshot{}, ErrTxCapacityExceeded
 	}
@@ -201,66 +193,76 @@ func (m *TxManager) Begin(ctx context.Context, actor storage.User, connectionID,
 	if dbName != "" && dbName != target.Profile.DefaultDatabase {
 		qSchema, qErr := mysql.QuoteIdentifier(dbName)
 		if qErr != nil {
-			_ = conn.Close()
+			discardWriteConn(conn)
 			return TxSessionSnapshot{}, qErr
 		}
 		if _, err := conn.ExecContext(pCtx, "USE "+qSchema); err != nil {
-			_ = conn.Close()
+			discardWriteConn(conn)
 			return TxSessionSnapshot{}, mysql.ClassifyError(err)
 		}
 	}
 
 	if _, err := conn.ExecContext(pCtx, "SET SESSION TRANSACTION READ WRITE"); err != nil {
-		_ = conn.Close()
+		discardWriteConn(conn)
 		return TxSessionSnapshot{}, mysql.ClassifyError(err)
 	}
 	if _, err := conn.ExecContext(pCtx, "START TRANSACTION"); err != nil {
-		_ = conn.Close()
+		discardWriteConn(conn)
 		return TxSessionSnapshot{}, mysql.ClassifyError(err)
 	}
 
 	now := m.now().UTC()
 	sess := &pinnedTx{
-		id:           uuid.NewString(),
-		actorID:      actor.ID,
-		connectionID: connectionID,
-		schema:       dbName,
-		dialect:      database.Dialect(target.Profile.Dialect),
-		conn:         conn,
-		status:       "open",
-		createdAt:    now,
-		lastUsedAt:   now,
-		idleTimeout:  m.idleTTL,
-		maxExpiresAt: now.Add(m.maxTTL),
+		id:             uuid.NewString(),
+		actorID:        actor.ID,
+		connectionID:   connectionID,
+		profileVersion: target.Profile.UpdatedAt,
+		schema:         dbName,
+		dialect:        database.Dialect(target.Profile.Dialect),
+		conn:           conn,
+		status:         "open",
+		createdAt:      now,
+		lastUsedAt:     now,
+		idleTimeout:    m.idleTTL,
+		maxExpiresAt:   now.Add(m.maxTTL),
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		_ = conn.Close()
+		discardWriteConn(conn)
 		return TxSessionSnapshot{}, ErrTxClosed
 	}
 	// Re-check limits atomically under mutex in case of concurrent Begin calls.
-	activeGlobal = 0
-	activeUser = 0
-	for _, s := range m.sessions {
-		if s.status == "open" {
-			activeGlobal++
-			if s.actorID == actor.ID {
-				activeUser++
-			}
-		}
-	}
-	if activeGlobal >= m.maxGlobal || activeUser >= m.maxPerUser {
+	if m.atCapacityLocked(actor.ID) {
 		cleanCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = conn.ExecContext(cleanCtx, "ROLLBACK")
 		cCancel()
-		_ = conn.Close()
+		discardWriteConn(conn)
 		return TxSessionSnapshot{}, ErrTxCapacityExceeded
 	}
 	m.sessions[sess.id] = sess
 	m.recordAudit(requestID, actor.ID, connectionID, dbName, "sql.tx_begin", "ok", time.Since(start).Milliseconds())
 	return sess.snapshotLocked(), nil
+}
+
+func (m *TxManager) atCapacityLocked(actorID string) bool {
+	activeGlobal, activeUser := 0, 0
+	for _, sess := range m.sessions {
+		// Treat busy sessions as active without queuing other users behind their SQL.
+		open := true
+		if sess.mu.TryLock() {
+			open = sess.status == "open"
+			sess.mu.Unlock()
+		}
+		if open {
+			activeGlobal++
+			if sess.actorID == actorID {
+				activeUser++
+			}
+		}
+	}
+	return activeGlobal >= m.maxGlobal || activeUser >= m.maxPerUser
 }
 
 func (m *TxManager) lookupAuthorized(actor storage.User, connectionID, txID string) (*pinnedTx, error) {
@@ -299,6 +301,12 @@ func (m *TxManager) Finish(ctx context.Context, actor storage.User, connectionID
 		return TxSessionSnapshot{}, fmt.Errorf("%w: transaction is %q", ErrTxClosed, sess.status)
 	}
 
+	if commit {
+		if err := m.checkWriteAuthority(ctx, actor, sess); err != nil {
+			return TxSessionSnapshot{}, err
+		}
+	}
+
 	fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -312,7 +320,7 @@ func (m *TxManager) Finish(ctx context.Context, actor storage.User, connectionID
 	}
 
 	_, execErr := sess.conn.ExecContext(fCtx, sqlStmt)
-	_ = sess.conn.Close()
+	discardWriteConn(sess.conn)
 	sess.conn = nil
 	sess.finishedAt = m.now().UTC()
 	sess.lastUsedAt = sess.finishedAt
@@ -336,7 +344,7 @@ func (m *TxManager) Finish(ctx context.Context, actor storage.User, connectionID
 	return sess.snapshotLocked(), nil
 }
 
-func (m *TxManager) ExecuteStatement(ctx context.Context, actor storage.User, connectionID, requestID, txID string, cls ClassifiedWriteStatement, writeTimeout time.Duration) (WriteSQLExecuteResponse, error) {
+func (m *TxManager) ExecuteStatement(ctx context.Context, actor storage.User, connectionID, requestID, txID, dbName string, cls ClassifiedWriteStatement, writeTimeout time.Duration) (WriteSQLExecuteResponse, error) {
 	start := time.Now()
 	sess, err := m.lookupAuthorized(actor, connectionID, txID)
 	if err != nil {
@@ -349,10 +357,11 @@ func (m *TxManager) ExecuteStatement(ctx context.Context, actor storage.User, co
 	if sess.status != "open" || sess.conn == nil {
 		return WriteSQLExecuteResponse{}, fmt.Errorf("%w: transaction is %q", ErrTxClosed, sess.status)
 	}
-	now := m.now().UTC()
-	if now.After(sess.maxExpiresAt) || now.After(sess.lastUsedAt.Add(sess.idleTimeout)) {
-		m.expireSessionLocked(sess, now)
-		return WriteSQLExecuteResponse{}, fmt.Errorf("%w: transaction expired", ErrTxClosed)
+	if err := validatePinnedStatement(dbName, sess.schema, cls); err != nil {
+		return WriteSQLExecuteResponse{}, err
+	}
+	if err := m.checkWriteAuthority(ctx, actor, sess); err != nil {
+		return WriteSQLExecuteResponse{}, err
 	}
 
 	wCtx, cancel := context.WithTimeout(ctx, writeTimeout)
@@ -372,7 +381,7 @@ func (m *TxManager) ExecuteStatement(ctx context.Context, actor storage.User, co
 
 	if execErr != nil {
 		if isUncertainWriteErr(execErr) {
-			_ = sess.conn.Close()
+			discardWriteConn(sess.conn)
 			sess.conn = nil
 			sess.status = "unknown"
 			sess.finishedAt = m.now().UTC()
@@ -415,6 +424,20 @@ func (m *TxManager) ExecuteStatement(ctx context.Context, actor storage.User, co
 	}, nil
 }
 
+func (m *TxManager) checkWriteAuthority(ctx context.Context, actor storage.User, sess *pinnedTx) error {
+	now := m.now().UTC()
+	if !now.Before(sess.maxExpiresAt) || !now.Before(sess.lastUsedAt.Add(sess.idleTimeout)) {
+		m.expireSessionLocked(sess, now)
+		return ErrTxClosed
+	}
+	version, err := m.poolReg.WriteProfileVersion(ctx, actor, sess.connectionID)
+	if err != nil || !version.Equal(sess.profileVersion) {
+		m.expireSessionLocked(sess, now)
+		return connections.ErrWriteAccessDenied
+	}
+	return nil
+}
+
 func (m *TxManager) sweepOnce(now time.Time) {
 	m.mu.Lock()
 	list := make([]*pinnedTx, 0, len(m.sessions))
@@ -448,11 +471,26 @@ func (m *TxManager) expireSessionLocked(sess *pinnedTx, now time.Time) {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = sess.conn.ExecContext(cleanCtx, "ROLLBACK")
 		cancel()
-		_ = sess.conn.Close()
+		discardWriteConn(sess.conn)
 		sess.conn = nil
 	}
 	sess.status = "expired"
 	sess.finishedAt = now
+}
+
+func discardWriteConn(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+}
+
+func validatePinnedStatement(requestSchema, transactionSchema string, cls ClassifiedWriteStatement) error {
+	if requestSchema != transactionSchema {
+		return fmt.Errorf("%w: schema must match the pinned transaction", ErrInvalidMutation)
+	}
+	if cls.IsDDL {
+		return fmt.Errorf("%w: run DDL outside a pinned transaction", ErrInvalidMutation)
+	}
+	return nil
 }
 
 func (m *TxManager) sweepLoop(interval time.Duration) {

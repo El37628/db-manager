@@ -33,6 +33,7 @@ type NetworkPolicy struct {
 	allowedCIDRs  []*net.IPNet
 	allowedPorts  map[int]struct{}
 	allowLoopback bool
+	denyLoopback  bool
 	resolver      IPResolver
 }
 
@@ -42,6 +43,7 @@ type NetworkPolicyOptions struct {
 	AllowedCIDRs  []string
 	AllowedPorts  []int
 	AllowLoopback bool
+	DenyLoopback  bool
 	Resolver      IPResolver
 }
 
@@ -49,6 +51,7 @@ var (
 	_, metadataV4Net, _ = net.ParseCIDR("169.254.0.0/16")
 	_, linkLocalV6, _   = net.ParseCIDR("fe80::/10")
 	_, ec2MetadataV6, _ = net.ParseCIDR("fd00:ec2::254/128")
+	alibabaMetadataIP   = net.ParseIP("100.100.100.200")
 	_, cgnatV4Net, _    = net.ParseCIDR("100.64.0.0/10")
 )
 
@@ -56,7 +59,7 @@ var (
 func NewNetworkPolicy(opts NetworkPolicyOptions) (*NetworkPolicy, error) {
 	hosts := make(map[string]struct{}, len(opts.AllowedHosts))
 	for _, h := range opts.AllowedHosts {
-		clean := strings.ToLower(strings.TrimSpace(h))
+		clean := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
 		if clean != "" {
 			hosts[clean] = struct{}{}
 		}
@@ -105,6 +108,7 @@ func NewNetworkPolicy(opts NetworkPolicyOptions) (*NetworkPolicy, error) {
 		allowedCIDRs:  cidrs,
 		allowedPorts:  ports,
 		allowLoopback: opts.AllowLoopback,
+		denyLoopback:  opts.DenyLoopback,
 		resolver:      resolver,
 	}, nil
 }
@@ -172,13 +176,17 @@ func (p *NetworkPolicy) checkIP(ip net.IP, hostAllowlisted bool) error {
 		return ErrNetworkBlocked
 	}
 	// Always block cloud metadata and link-local ranges even when host allowlists exist.
-	if metadataV4Net.Contains(ip) || linkLocalV6.Contains(ip) || ec2MetadataV6.Contains(ip) || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if metadataV4Net.Contains(ip) || linkLocalV6.Contains(ip) || ec2MetadataV6.Contains(ip) ||
+		ip.Equal(alibabaMetadataIP) || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return ErrNetworkBlocked
 	}
 
 	cidrAllowlisted := p.matchesCIDR(ip)
 
 	if ip.IsLoopback() {
+		if p.denyLoopback {
+			return ErrNetworkBlocked
+		}
 		if !p.allowLoopback && !cidrAllowlisted {
 			return ErrNetworkBlocked
 		}

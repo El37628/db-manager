@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -143,11 +144,13 @@ func TestPhase4LiveMySQLAndMariaDBQueryWorkspace(t *testing.T) {
 	}
 
 	targets := []struct {
-		name string
-		id   string
+		name    string
+		id      string
+		dialect string
+		port    int
 	}{
-		{"MySQL 8.4", mysqlProf.ID},
-		{"MariaDB 11.4", mariaProf.ID},
+		{"MySQL 8.4", mysqlProf.ID, "mysql", mysqlPort},
+		{"MariaDB 11.4", mariaProf.ID, "mariadb", mariaPort},
 	}
 
 	for _, tg := range targets {
@@ -249,12 +252,10 @@ func TestPhase4LiveMySQLAndMariaDBQueryWorkspace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create cancel query: %v", err)
 			}
-			var streamWG sync.WaitGroup
-			var streamBuf syncBuffer
-			streamWG.Add(1)
+			doneCancel := make(chan struct{})
 			go func() {
-				defer streamWG.Done()
-				_ = qSvc.Stream(ctx, admin, createdCancel.QueryID, "req-stream-cancel", &streamBuf, &noopFlusher{})
+				defer close(doneCancel)
+				_ = qSvc.Stream(ctx, admin, createdCancel.QueryID, "req-stream-cancel", &syncBuffer{}, &noopFlusher{})
 			}()
 
 			// Wait briefly for SELECT SLEEP(5) to attach and capture server CONNECTION_ID().
@@ -270,10 +271,22 @@ func TestPhase4LiveMySQLAndMariaDBQueryWorkspace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Cancel failed: %v", err)
 			}
-			if !cancelRes.LocalStopped || !cancelRes.ServerKillAttempted || !cancelRes.ServerKillConfirmed {
-				t.Fatalf("expected confirmed server kill on SLEEP(5), got %+v", cancelRes)
+			// Driver cancellation can close the server thread before the separate KILL request reaches it.
+			threadAlreadyGone := cancelRes.CancelState == query.CancelStateLocalStopped &&
+				cancelRes.Message == "local stream stopped; server query already finished"
+			if !cancelRes.LocalStopped || !cancelRes.ServerKillAttempted ||
+				(!cancelRes.ServerKillConfirmed && !threadAlreadyGone) {
+				t.Fatalf("expected a stopped stream and a confirmed kill or closed server thread, got %+v", cancelRes)
 			}
-			streamWG.Wait()
+			select {
+			case <-doneCancel:
+			case <-time.After(3 * time.Second):
+				t.Fatal("cancelled stream did not stop within 3s")
+			}
+			afterCancel, err := qSvc.GetStatus(ctx, admin, createdCancel.QueryID)
+			if err != nil || afterCancel.Status != query.StatusCancelled {
+				t.Fatalf("expected cancelled terminal status, got %+v, error %v", afterCancel, err)
+			}
 
 			// 9. Client disconnect aborts SLEEP(5) stream cleanly.
 			createdDisc, err := qSvc.Create(ctx, admin, tg.id, query.CreateRequest{SQL: "SELECT SLEEP(5)"})
@@ -302,6 +315,46 @@ func TestPhase4LiveMySQLAndMariaDBQueryWorkspace(t *testing.T) {
 			if _, err := dbDirect.ExecContext(ctx, "DELETE FROM keyless_events LIMIT 1"); err == nil {
 				t.Fatalf("expected DB-level grant rejection on dbm_viewer DELETE")
 			}
+
+			// Explicit schema selection cannot change either pool's default for later requests.
+			noDefault, err := connSvc.Create(ctx, admin, connections.CreateInput{
+				Name:     "p8-no-default-" + tg.dialect,
+				Dialect:  tg.dialect,
+				Host:     "127.0.0.1",
+				Port:     tg.port,
+				TLSMode:  "preferred",
+				Username: "dbm_viewer",
+				Password: "dev-only-viewer-pass",
+				ReadOnly: true,
+			})
+			if err != nil {
+				t.Fatalf("create profile without a default schema: %v", err)
+			}
+			if _, _, selected := runStreamQuery(t, ctx, qSvc, admin, noDefault.ID, query.CreateRequest{
+				SQL: "SELECT id FROM orders ORDER BY id LIMIT 1", Schema: "dbmanager_sandbox",
+			}); selected.Status != query.StatusCompleted {
+				t.Fatalf("stream with selected schema did not complete: %+v", selected)
+			}
+			_, defaultRows, defaultTerm := runStreamQuery(t, ctx, qSvc, admin, noDefault.ID, query.CreateRequest{
+				SQL: "SELECT DATABASE()",
+			})
+			if defaultTerm.Status != query.StatusCompleted || len(defaultRows) != 1 || !defaultRows[0][0].IsNull {
+				t.Fatalf("stream inherited alternate schema: %+v (%+v)", defaultRows, defaultTerm)
+			}
+			if _, err := qSvc.Explain(ctx, admin, noDefault.ID, "req-exp-alt", query.ExplainRequest{
+				SQL: "SELECT id FROM orders", Schema: "dbmanager_sandbox",
+			}); err != nil {
+				t.Fatalf("EXPLAIN with selected schema failed: %v", err)
+			}
+			explainPool, _, err := poolReg.GetOrOpen(ctx, admin, noDefault.ID, connections.PoolModeRead)
+			if err != nil {
+				t.Fatalf("open EXPLAIN pool: %v", err)
+			}
+			var actualDefault sql.NullString
+			if err := explainPool.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&actualDefault); err != nil || actualDefault.Valid {
+				t.Fatalf("EXPLAIN leaked alternate schema: %v (%v)", actualDefault, err)
+			}
+
 		})
 	}
 

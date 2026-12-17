@@ -24,7 +24,7 @@ services:
     cpus: 1.0
 
   mysql-dev:
-    image: mysql:8.4
+    image: ${DEV_MYSQL_IMAGE:-mysql:8.4}
     profiles: ["dbs"]
     ports:
       - "127.0.0.1:13306:3306"
@@ -41,7 +41,7 @@ services:
       retries: 10
 
   mariadb-dev:
-    image: mariadb:11.4
+    image: ${DEV_MARIADB_IMAGE:-mariadb:11.4}
     profiles: ["dbs"]
     ports:
       - "127.0.0.1:13307:3306"

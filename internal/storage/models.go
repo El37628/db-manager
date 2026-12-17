@@ -33,6 +33,7 @@ type Session struct {
 	UserAgent     string
 	ExpiresAt     time.Time
 	LastSeenAt    time.Time
+	RotatedAt     time.Time
 	CreatedAt     time.Time
 	RevokedAt     *time.Time
 }

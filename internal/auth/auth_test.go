@@ -178,7 +178,10 @@ func TestSessionRotationIdleExpiryAndCSRF(t *testing.T) {
 
 	// Advance 35 minutes -> triggers token rotation.
 	now = now.Add(35 * time.Minute)
-	rotCtx, err := svc.Authenticate(ctx, bootRes.SessionToken)
+	if _, err := svc.AuthenticateWithCSRF(ctx, bootRes.SessionToken, "invalid", bootRes.CSRFToken); !errors.Is(err, ErrInvalidCSRF) {
+		t.Fatalf("invalid CSRF before rotation: %v", err)
+	}
+	rotCtx, err := svc.AuthenticateWithCSRF(ctx, bootRes.SessionToken, bootRes.CSRFToken, bootRes.CSRFToken)
 	if err != nil {
 		t.Fatalf("Authenticate at 35m failed: %v", err)
 	}
@@ -187,6 +190,9 @@ func TestSessionRotationIdleExpiryAndCSRF(t *testing.T) {
 	}
 	if _, err := svc.Authenticate(ctx, bootRes.SessionToken); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("old rotated session token got err=%v, want ErrUnauthenticated", err)
+	}
+	if !rotCtx.Session.ExpiresAt.Equal(bootRes.Session.ExpiresAt) {
+		t.Fatalf("rotation changed the original deadline from %s to %s", bootRes.Session.ExpiresAt, rotCtx.Session.ExpiresAt)
 	}
 	if !ValidateCSRF(rotCtx.Session, rotCtx.RotatedCSRFToken, rotCtx.RotatedCSRFToken) {
 		t.Fatal("ValidateCSRF failed on rotated CSRF token")
@@ -211,5 +217,111 @@ func TestSessionRotationIdleExpiryAndCSRF(t *testing.T) {
 	}
 	if _, err := svc.Authenticate(ctx, loginRes.SessionToken); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("revoked session after LogoutAll got err=%v, want ErrUnauthenticated", err)
+	}
+}
+
+func TestConcurrentBootstrapCreatesOneAdministratorAndSession(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openTestAuthService(t, nil, "bootstrap-secret-123", time.Hour, time.Hour, 5)
+	type completion struct {
+		auth AuthResult
+		err  error
+	}
+	start := make(chan struct{})
+	results := make(chan completion, 2)
+	for _, name := range []string{"admin1", "admin2"} {
+		go func(name string) {
+			<-start
+			result, err := svc.Bootstrap(ctx, "bootstrap-secret-123", name, name, "very-strong-pass-123", "127.0.0.1", "test")
+			results <- completion{result, err}
+		}(name)
+	}
+	close(start)
+	var accepted, rejected int
+	for range 2 {
+		completed := <-results
+		switch {
+		case completed.err == nil:
+			accepted++
+			session, err := svc.Authenticate(ctx, completed.auth.SessionToken)
+			if err != nil || session.User.ID != completed.auth.User.ID {
+				t.Errorf("first user session was not created with the account: %v", err)
+			}
+		case errors.Is(completed.err, ErrAlreadyBootstrapped):
+			rejected++
+		default:
+			t.Errorf("unexpected bootstrap error: %v", completed.err)
+		}
+	}
+	count, err := svc.repo.CountUsers(ctx)
+	if err != nil || count != 1 || accepted != 1 || rejected != 1 {
+		t.Fatalf("accepted=%d rejected=%d users=%d err=%v", accepted, rejected, count, err)
+	}
+}
+
+func TestSessionRotationCompareAndSwapAndAbsoluteExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	svc, _ := openTestAuthService(t, func() time.Time { return now }, "bootstrap-secret-123", time.Hour, 2*time.Hour, 5)
+	boot, err := svc.Bootstrap(ctx, "bootstrap-secret-123", "admin", "Admin", "very-strong-pass-123", "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(45 * time.Minute)
+	first, err := svc.Authenticate(ctx, boot.SessionToken)
+	if err != nil || !first.Rotated {
+		t.Fatalf("expected rotation: %v", err)
+	}
+	err = svc.repo.RotateSession(ctx, boot.Session.ID, boot.Session.TokenHash, HashToken("losing-session"), HashToken("losing-csrf"), now)
+	if !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("stale compare-and-swap should fail: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, first.RotatedSessionToken); err != nil {
+		t.Fatalf("winning replacement token was not preserved: %v", err)
+	}
+	legacy := first.Session
+	legacy.ID = "legacy-session"
+	legacy.TokenHash = HashToken("legacy-raw-token")
+	legacy.ExpiresAt = boot.Session.ExpiresAt.Add(time.Hour)
+	if err := svc.repo.CreateSession(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	now = boot.Session.ExpiresAt
+	if _, err := svc.Authenticate(ctx, first.RotatedSessionToken); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("token should expire exactly at its absolute deadline: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, "legacy-raw-token"); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("previously extended token should expire at its original deadline: %v", err)
+	}
+	if _, err := svc.StreamActor(ctx, legacy); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("previously extended streaming session should expire at its original deadline: %v", err)
+	}
+}
+
+func TestActiveSessionStillRotatesPeriodically(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	svc, _ := openTestAuthService(t, func() time.Time { return now }, "bootstrap-secret-123", time.Hour, 15*time.Minute, 5)
+	initial, err := svc.Bootstrap(ctx, "bootstrap-secret-123", "admin", "Admin", "very-strong-pass-123", "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, elapsed := range []time.Duration{5, 10, 15, 20, 25} {
+		now = initial.Session.CreatedAt.Add(elapsed * time.Minute)
+		current, err := svc.Authenticate(ctx, initial.SessionToken)
+		if err != nil || current.Rotated || !current.Session.LastSeenAt.Equal(now) ||
+			!current.Session.RotatedAt.Equal(initial.Session.CreatedAt) {
+			t.Fatalf("activity at %s should update idle time only: %v", elapsed*time.Minute, err)
+		}
+	}
+	now = initial.Session.CreatedAt.Add(30 * time.Minute)
+	rotated, err := svc.Authenticate(ctx, initial.SessionToken)
+	if err != nil || !rotated.Rotated || !rotated.Session.RotatedAt.Equal(now) {
+		t.Fatalf("continuously active session did not rotate at 30m: %v", err)
+	}
+	now = now.Add(5 * time.Minute)
+	current, err := svc.Authenticate(ctx, rotated.RotatedSessionToken)
+	if err != nil || current.Rotated || !current.Session.RotatedAt.Equal(rotated.Session.RotatedAt) {
+		t.Fatalf("valid replacement unexpectedly rotated again after 5m: %v", err)
 	}
 }

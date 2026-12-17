@@ -104,22 +104,5 @@ func (s *Store) DBPath() string {
 
 // AppliedMigrations lists all applied migrations in ascending version order.
 func (s *Store) AppliedMigrations(ctx context.Context) ([]MigrationRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC`)
-	if err != nil {
-		return nil, fmt.Errorf("query applied migrations: %w", err)
-	}
-	defer rows.Close()
-
-	var records []MigrationRecord
-	for rows.Next() {
-		var r MigrationRecord
-		if err := rows.Scan(&r.Version, &r.Name, &r.AppliedAt); err != nil {
-			return nil, fmt.Errorf("scan migration record: %w", err)
-		}
-		records = append(records, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate migration records: %w", err)
-	}
-	return records, nil
+	return listAppliedMigrations(ctx, s.db)
 }
