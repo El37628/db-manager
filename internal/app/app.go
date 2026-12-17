@@ -19,6 +19,7 @@ import (
 	"github.com/db-manager/db-manager/internal/httpapi"
 	"github.com/db-manager/db-manager/internal/jobs"
 	"github.com/db-manager/db-manager/internal/mutate"
+	"github.com/db-manager/db-manager/internal/observability"
 	"github.com/db-manager/db-manager/internal/policy"
 	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
@@ -41,6 +42,7 @@ type App struct {
 	jobPools  *connections.PoolRegistry
 	auditRec  *audit.Recorder
 	server    *http.Server
+	admission *httpapi.Admission
 
 	mu        sync.RWMutex
 	listener  net.Listener
@@ -168,6 +170,34 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		MaxAgeSecs: int(cfg.SessionTTL.Seconds()),
 	}
 
+	if cfg.HTTPRequests <= 0 {
+		cfg.HTTPRequests = config.DefaultHTTPRequests
+	}
+	if cfg.HTTPStreams <= 0 {
+		cfg.HTTPStreams = config.DefaultHTTPStreams
+	}
+	if cfg.AuthHashConcurrency <= 0 {
+		cfg.AuthHashConcurrency = config.DefaultAuthHashConcurrency
+	}
+	if cfg.JobLimits == (jobs.Limits{}) {
+		cfg.JobLimits = jobs.DefaultLimits()
+	}
+	admission := httpapi.NewAdmission(cfg.HTTPRequests, cfg.HTTPStreams, cfg.AuthHashConcurrency)
+	metrics := observability.NewHTTPMetrics()
+	startedAt := time.Now()
+	collectDiagnostics := func(ctx context.Context) (any, error) {
+		transferStats, err := jobSvc.Stats(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return diagnostics{
+			UptimeSeconds: int64(time.Since(startedAt).Seconds()),
+			HTTP:          metrics.Snapshot(), Admission: admission.Stats(),
+			InteractivePools: poolReg.Stats(), TransferPools: jobPools.Stats(),
+			Queries: querySvc.Stats(), Jobs: transferStats, Limits: effectiveLimits(cfg),
+		}, nil
+	}
+
 	router, err := httpapi.NewRouter(httpapi.RouterOptions{
 		Logger:             logger,
 		ReadyChecker:       store,
@@ -187,6 +217,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		AuditRecorder:      auditRec,
 		CookiePolicy:       cookiePolicy,
 		RateLimiter:        rateLimiter,
+		Admission:          admission,
+		Metrics:            metrics,
+		Diagnostics:        collectDiagnostics,
 	})
 	if err != nil {
 		jobSvc.Close()
@@ -222,6 +255,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		jobPools:  jobPools,
 		auditRec:  auditRec,
 		server:    srv,
+		admission: admission,
 	}, nil
 }
 
@@ -295,6 +329,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	a.closeOnce.Do(func() {
 		a.logger.Info("shutting down db-manager server")
+		a.admission.Drain()
 		if a.jobSvc != nil {
 			a.jobSvc.Stop()
 		}

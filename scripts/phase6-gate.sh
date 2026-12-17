@@ -163,10 +163,14 @@ docker inspect --format '{{.Config.Image}} {{.Id}}' "$(compose ps -q mysql-dev)"
 
 echo "==> [5/7] Phases 2–6 live integration and Phase 3 benchmark regressions"
 DB_INTEGRATION=1 go test -race -count=1 -v ./tests/integration/...
-DB_ROOT_PASSWORD=dev-only-transfer-fixture-pass "$scratch/benchseed" \
-  --port "$TEST_MYSQL_PORT" --user dbm_transfer_fixture --tiers 100k,1m
-"$scratch/benchrun" --port "$TEST_MYSQL_PORT" --iterations 30 \
-  --out-json "${PHASE6_BENCH_JSON:-$scratch/bench.json}"
+if [[ "${DB_MANAGER_EXTENDED_BENCHMARKS:-}" == phase7 ]]; then
+  "$ROOT_DIR/scripts/phase7-workloads.sh" "$scratch" "$python_bin" "$(compose ps -q mysql-dev)"
+else
+  DB_ROOT_PASSWORD=dev-only-transfer-fixture-pass "$scratch/benchseed" \
+    --port "$TEST_MYSQL_PORT" --user dbm_transfer_fixture --tiers 100k,1m
+  "$scratch/benchrun" --port "$TEST_MYSQL_PORT" --iterations 30 \
+    --out-json "${PHASE6_BENCH_JSON:-$scratch/bench.json}"
+fi
 
 echo "==> [6/7] Loopback HTTP and Chromium Phases 2–6"
 for phase in 6 5 4 3 2; do
@@ -222,4 +226,7 @@ for run in first restart; do
       exit 1
     ' sh "$run"
 done
+if [[ "${DB_MANAGER_EXTENDED_BENCHMARKS:-}" == phase7 ]]; then
+  "$ROOT_DIR/scripts/phase7-container-sample.sh" "$image"
+fi
 echo "Phase 6 validation gate PASSED."

@@ -18,6 +18,7 @@ import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
+import { WorkspaceRoute } from "@/app/WorkspaceRoute";
 import { SidebarContent } from "@/features/explorer/SidebarContent";
 import { logoutUser } from "@/lib/api/client";
 import {
@@ -305,7 +306,9 @@ export function WorkspaceLayout() {
               )}
             >
               <div className="mx-auto w-full min-w-0 max-w-6xl">
-                <Outlet />
+                <WorkspaceRoute key={location.pathname}>
+                  <Outlet />
+                </WorkspaceRoute>
               </div>
             </main>
           </div>

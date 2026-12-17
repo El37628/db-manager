@@ -1,7 +1,6 @@
 package query
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,18 +12,12 @@ import (
 	"time"
 
 	"github.com/db-manager/db-manager/internal/audit"
-	"github.com/db-manager/db-manager/internal/browse"
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/database"
 	"github.com/db-manager/db-manager/internal/database/mysql"
 	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
 	mysqldriver "github.com/go-sql-driver/mysql"
-)
-
-const (
-	streamBatchRows  = 50
-	streamBatchBytes = 64 * 1024
 )
 
 // Flusher mirrors http.Flusher cleanly without importing framework-specific HTTP packages.
@@ -400,13 +393,27 @@ func (s *Service) Stream(ctx context.Context, actor storage.User, queryID, reque
 		}
 	}
 
-	if wErr := writeNDJSONLine(w, &bytesSent, StreamMetaEvent{
+	meta, err := encodeNDJSONLine(StreamMetaEvent{
 		Type:          "meta",
 		QueryID:       queryID,
 		StatementType: attached.stmtType,
 		Columns:       cols,
 		Limits:        attached.limits,
-	}); wErr != nil {
+	})
+	if err != nil || int64(len(meta))+streamTerminalReserve > attached.limits.MaxBytes {
+		termStatus, truncated, truncReason = StatusTruncated, true, "byte_limit"
+		_ = writeNDJSONTerminal(w, flusher, &bytesSent, StreamTerminalEvent{
+			Type:                    "terminal",
+			Status:                  termStatus,
+			CancelState:             termCancel,
+			Truncated:               truncated,
+			TruncationReason:        truncReason,
+			DurationMS:              time.Since(start).Milliseconds(),
+			ServerOwnershipVerified: srvVerified,
+		})
+		return nil
+	}
+	if wErr := writeStreamFrame(w, &bytesSent, meta); wErr != nil {
 		termStatus, termCancel, errCode, errMessage = s.stopAfterClientWriteFailure(actor, attached.connectionID, queryID, srvConnID, srvVerified, wErr)
 		return nil
 	}
@@ -414,114 +421,100 @@ func (s *Service) Stream(ctx context.Context, actor storage.User, queryID, reque
 		flusher.Flush()
 	}
 
-	rawVals := make([]sql.RawBytes, len(cols))
-	dests := make([]any, len(cols))
-	for i := range rawVals {
-		dests[i] = &rawVals[i]
+	// Keep target reads cancellable while the writer flushes a sparse batch on its own deadline.
+	incoming := make(chan streamRow)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanStreamRows(execCtx, sqlRows, cols, attached.limits, incoming)
+	}()
+	defer func() {
+		select {
+		case <-readDone:
+		default:
+			execCancel()
+			<-readDone
+		}
+	}()
+
+	batch := streamBatch{rowLimit: streamMinBatchRows}
+	timer := time.NewTimer(streamBatchDelay)
+	timer.Stop()
+	defer timer.Stop()
+	var deadline <-chan time.Time
+	flushBatch := func(full bool) error {
+		if deadline != nil {
+			timer.Stop()
+			deadline = nil
+		}
+		return batch.flush(w, flusher, &rowsReturned, &bytesSent, full)
 	}
 
-	batch := make([][]browse.CellPayload, 0, streamBatchRows)
-	var batchEstimatedBytes int64
+	var readErr, writeErr error
+readLoop:
+	for {
+		select {
+		case <-execCtx.Done():
+			readErr = execCtx.Err()
+			break readLoop
+		case <-deadline:
+			if writeErr = flushBatch(false); writeErr != nil {
+				break readLoop
+			}
+		case event, ok := <-incoming:
+			if !ok {
+				readErr = execCtx.Err()
+				break readLoop
+			}
+			if event.err != nil {
+				readErr = event.err
+				break readLoop
+			}
+			if event.limit != "" {
+				truncated, truncReason = true, event.limit
+				break readLoop
+			}
+			if len(batch.rows) > 0 && batch.lengthWith(event.data, rowsReturned, bytesSent) > streamBatchBytes {
+				if writeErr = flushBatch(true); writeErr != nil {
+					break readLoop
+				}
+			}
+			if bytesSent+batch.lengthWith(event.data, rowsReturned, bytesSent)+streamTerminalReserve > attached.limits.MaxBytes {
+				truncated, truncReason = true, "byte_limit"
+				break readLoop
+			}
+			batch.append(event.data)
+			if len(batch.rows) >= batch.rowLimit || batch.lengthWith(nil, rowsReturned, bytesSent) >= streamBatchBytes {
+				if writeErr = flushBatch(true); writeErr != nil {
+					break readLoop
+				}
+			} else if deadline == nil {
+				timer.Reset(streamBatchDelay)
+				deadline = timer.C
+			}
+		}
+	}
 
-	flushBatch := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		ev := StreamRowsEvent{
-			Type:       "rows",
-			Rows:       batch,
-			RowsSoFar:  rowsReturned,
-			BytesSoFar: bytesSent,
-		}
-		if wErr := writeNDJSONLine(w, &bytesSent, ev); wErr != nil {
-			return wErr
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		batch = batch[:0]
-		batchEstimatedBytes = 0
+	if writeErr == nil && ctx.Err() == nil {
+		writeErr = flushBatch(false)
+	}
+	if writeErr != nil || ctx.Err() != nil {
+		termStatus, termCancel, errCode, errMessage = s.stopAfterClientWriteFailure(actor, attached.connectionID, queryID, srvConnID, srvVerified, errors.Join(writeErr, ctx.Err()))
 		return nil
 	}
-
-	for sqlRows.Next() {
-		if rowsReturned >= int64(attached.limits.MaxRows) {
-			truncated = true
-			truncReason = "row_limit"
-			break
-		}
-
-		if err := sqlRows.Scan(dests...); err != nil {
-			termStatus, termCancel, errCode, errMessage = s.handleExecutionInterruption(actor, attached.connectionID, queryID, srvConnID, srvVerified, clientDisconnected, err)
-			_ = flushBatch()
-			_ = writeNDJSONTerminal(w, flusher, &bytesSent, StreamTerminalEvent{
-				Type:                    "terminal",
-				Status:                  termStatus,
-				CancelState:             termCancel,
-				RowsReturned:            rowsReturned,
-				BytesSent:               bytesSent,
-				Truncated:               truncated,
-				TruncationReason:        truncReason,
-				DurationMS:              time.Since(start).Milliseconds(),
-				ErrorCode:               errCode,
-				ErrorMessage:            errMessage,
-				ServerOwnershipVerified: srvVerified,
-			})
-			return nil
-		}
-
-		rowCells := make([]browse.CellPayload, len(cols))
-		var rowWireEst int64 = 16
-		for i, c := range cols {
-			var rawCopy []byte
-			if rawVals[i] != nil {
-				rawCopy = make([]byte, len(rawVals[i]))
-				copy(rawCopy, rawVals[i])
-			}
-			cell, cellBytes := browse.FormatRawCell(rawCopy, c.IsBinary, int64(len(rawCopy)), attached.limits.CellPreviewBytes, true)
-			rowCells[i] = cell
-			rowWireEst += cellBytes
-		}
-
-		if bytesSent+batchEstimatedBytes+rowWireEst > attached.limits.MaxBytes && rowsReturned > 0 {
-			truncated = true
-			truncReason = "byte_limit"
-			break
-		}
-
-		batch = append(batch, rowCells)
-		rowsReturned++
-		batchEstimatedBytes += rowWireEst
-
-		if len(batch) >= streamBatchRows || batchEstimatedBytes >= streamBatchBytes {
-			if wErr := flushBatch(); wErr != nil {
-				termStatus, termCancel, errCode, errMessage = s.stopAfterClientWriteFailure(actor, attached.connectionID, queryID, srvConnID, srvVerified, wErr)
-				return nil
-			}
-		}
-	}
-
-	if rErr := sqlRows.Err(); rErr != nil && !truncated {
-		termStatus, termCancel, errCode, errMessage = s.handleExecutionInterruption(actor, attached.connectionID, queryID, srvConnID, srvVerified, clientDisconnected, rErr)
-		_ = flushBatch()
+	if readErr != nil {
+		termStatus, termCancel, errCode, errMessage = s.handleExecutionInterruption(actor, attached.connectionID, queryID, srvConnID, srvVerified, clientDisconnected, readErr)
 		_ = writeNDJSONTerminal(w, flusher, &bytesSent, StreamTerminalEvent{
 			Type:                    "terminal",
 			Status:                  termStatus,
 			CancelState:             termCancel,
 			RowsReturned:            rowsReturned,
 			BytesSent:               bytesSent,
-			Truncated:               truncated,
-			TruncationReason:        truncReason,
 			DurationMS:              time.Since(start).Milliseconds(),
 			ErrorCode:               errCode,
 			ErrorMessage:            errMessage,
 			ServerOwnershipVerified: srvVerified,
 		})
-		return nil
-	}
-
-	if wErr := flushBatch(); wErr != nil {
-		termStatus, termCancel, errCode, errMessage = s.stopAfterClientWriteFailure(actor, attached.connectionID, queryID, srvConnID, srvVerified, wErr)
 		return nil
 	}
 
@@ -914,18 +907,20 @@ func resetSessionQueryTimeout(conn *sql.Conn, dialect database.Dialect) {
 	_, _ = conn.ExecContext(cleanupCtx, "SET SESSION max_execution_time = 0")
 }
 
-func writeNDJSONLine(w io.Writer, bytesSent *int64, payload any) error {
+func encodeNDJSONLine(payload any) ([]byte, error) {
 	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func writeNDJSONLine(w io.Writer, bytesSent *int64, payload any) error {
+	frame, err := encodeNDJSONLine(payload)
 	if err != nil {
 		return err
 	}
-	var buf bytes.Buffer
-	buf.Grow(len(raw) + 1)
-	buf.Write(raw)
-	buf.WriteByte('\n')
-	n, wErr := w.Write(buf.Bytes())
-	*bytesSent += int64(n)
-	return wErr
+	return writeStreamFrame(w, bytesSent, frame)
 }
 
 func writeNDJSONTerminal(w io.Writer, flusher Flusher, bytesSent *int64, ev StreamTerminalEvent) error {

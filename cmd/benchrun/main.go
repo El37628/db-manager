@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,6 +31,8 @@ type scenarioResult struct {
 	ColdMS        float64             `json:"cold_ms"`
 	WarmP50MS     float64             `json:"warm_p50_ms"`
 	WarmP95MS     float64             `json:"warm_p95_ms"`
+	WarmP99MS     float64             `json:"warm_p99_ms"`
+	WarmSamplesMS []float64           `json:"warm_samples_ms"`
 	RowsReturned  int                 `json:"rows_returned"`
 	PayloadBytes  int64               `json:"payload_bytes"`
 	Truncated     bool                `json:"payload_truncated"`
@@ -56,11 +59,15 @@ func main() {
 		user       = flag.String("user", "dbm_viewer", "Least-privilege DB viewer username")
 		password   = flag.String("password", "dev-only-viewer-pass", "DB viewer password")
 		database   = flag.String("database", "dbmanager_sandbox", "Database schema")
+		tiers      = flag.String("tiers", "100k,1m", "Comma-separated seeded table tiers")
 		iterations = flag.Int("iterations", 30, "Warm iterations per scenario")
 		outJSON    = flag.String("out-json", "", "Optional output JSON path")
 		outMD      = flag.String("out-md", "", "Optional output Markdown summary path")
 	)
 	flag.Parse()
+	if *iterations < 1 {
+		log.Fatal("--iterations must be positive")
+	}
 
 	tmpDir, err := os.MkdirTemp("", "dbm-bench-*")
 	if err != nil {
@@ -158,36 +165,28 @@ func main() {
 		CountTimeout:       5 * time.Second,
 	})
 
-	// Precompute a deep cursor on 100k (~95,000) and 1M (~950,000) cleanly via BrowsePage + plan hashes.
-	deep100kCursor, err := makeDeepCursor(ctx, browseSvc, schemaSvc, signer, actor, prof.ID, *database, "bench_events_100k", "95000", 95000)
-	if err != nil {
-		log.Fatalf("makeDeepCursor 100k: %v", err)
-	}
-	deep1mCursor, err := makeDeepCursor(ctx, browseSvc, schemaSvc, signer, actor, prof.ID, *database, "bench_events_1m", "950000", 950000)
-	if err != nil {
-		log.Fatalf("makeDeepCursor 1m: %v", err)
-	}
-
-	specs := []struct {
+	type scenario struct {
 		name string
 		req  browse.PageRequest
-	}{
-		{
-			name: "100k_indexed_first_page",
-			req:  browse.PageRequest{Schema: *database, Table: "bench_events_100k", PageSize: 100},
-		},
-		{
-			name: "100k_indexed_deep_keyset",
-			req:  browse.PageRequest{Schema: *database, Table: "bench_events_100k", PageSize: 100, Cursor: deep100kCursor, Direction: browse.DirectionNext},
-		},
-		{
-			name: "1m_indexed_first_page",
-			req:  browse.PageRequest{Schema: *database, Table: "bench_events_1m", PageSize: 100},
-		},
-		{
-			name: "1m_indexed_deep_keyset",
-			req:  browse.PageRequest{Schema: *database, Table: "bench_events_1m", PageSize: 100, Cursor: deep1mCursor, Direction: browse.DirectionNext},
-		},
+	}
+	var specs []scenario
+	anchors := map[string]int64{"100k": 95_000, "1m": 950_000, "10m": 9_500_000, "100m": 95_000_000}
+	for _, tier := range strings.Split(*tiers, ",") {
+		anchor, ok := anchors[tier]
+		if !ok {
+			log.Fatalf("unsupported tier %q", tier)
+		}
+		table := "bench_events_" + tier
+		cursor, err := makeDeepCursor(ctx, browseSvc, schemaSvc, signer, actor, prof.ID, *database, table, fmt.Sprint(anchor), anchor)
+		if err != nil {
+			log.Fatalf("prepare %s deep cursor: %v", tier, err)
+		}
+		specs = append(specs,
+			scenario{tier + "_indexed_first_page", browse.PageRequest{Schema: *database, Table: table, PageSize: 100}},
+			scenario{tier + "_indexed_deep_keyset", browse.PageRequest{Schema: *database, Table: table, PageSize: 100, Cursor: cursor, Direction: browse.DirectionNext}},
+		)
+	}
+	specs = append(specs, []scenario{
 		{
 			name: "1m_filtered_indexed_sort",
 			req: browse.PageRequest{
@@ -210,7 +209,7 @@ func main() {
 			name: "large_cells_64k_stress",
 			req:  browse.PageRequest{Schema: *database, Table: "bench_large_cells", PageSize: 100},
 		},
-	}
+	}...)
 
 	results := make([]scenarioResult, 0, len(specs))
 	for _, sc := range specs {
@@ -245,17 +244,18 @@ func main() {
 			log.Fatalf("scenario %s explain failed: %v", sc.name, err)
 		}
 
-		slices.Sort(durs)
-		p50 := percentile(durs, 0.50)
-		p95 := percentile(durs, 0.95)
+		sorted := slices.Clone(durs)
+		slices.Sort(sorted)
 
 		results = append(results, scenarioResult{
 			Name:          sc.name,
 			Table:         sc.req.Table,
 			Strategy:      lastResp.Pagination.Strategy,
 			ColdMS:        round2(coldDur),
-			WarmP50MS:     round2(p50),
-			WarmP95MS:     round2(p95),
+			WarmP50MS:     round2(percentile(sorted, 0.50)),
+			WarmP95MS:     round2(percentile(sorted, 0.95)),
+			WarmP99MS:     round2(percentile(sorted, 0.99)),
+			WarmSamplesMS: durs,
 			RowsReturned:  len(lastResp.Rows),
 			PayloadBytes:  lastResp.PayloadBytes,
 			Truncated:     lastResp.PayloadTruncated,
@@ -348,7 +348,7 @@ func percentile(sorted []float64, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0
 	}
-	idx := int(float64(len(sorted)-1) * p)
+	idx := int(math.Ceil(float64(len(sorted))*p)) - 1
 	if idx < 0 {
 		idx = 0
 	}
@@ -367,8 +367,8 @@ func renderMarkdown(rep benchmarkReport) string {
 	sb.WriteString(fmt.Sprintf("## %s (%s) — %s\n\n", strings.ToUpper(rep.Dialect), rep.ServerVersion, rep.HostPort))
 	sb.WriteString(fmt.Sprintf("- Timestamp: `%s` | Warm iterations: `%d` | Go heap after run: `%.2f MiB`\n\n",
 		rep.Timestamp, rep.Iterations, rep.HeapAllocMB))
-	sb.WriteString("| Scenario | Table | Strategy | Cold (ms) | Warm p50 (ms) | Warm p95 (ms) | Rows | Payload (B) | Cap Hit | Exact Count | EXPLAIN (type / key / rows) |\n")
-	sb.WriteString("|---|---|---|---:|---:|---:|---:|---:|---|---|---|\n")
+	sb.WriteString("| Scenario | Table | Strategy | Cold (ms) | Warm p50 (ms) | Warm p95 (ms) | Warm p99 (ms) | Rows | Payload (B) | Cap Hit | Exact Count | EXPLAIN (type / key / rows) |\n")
+	sb.WriteString("|---|---|---|---:|---:|---:|---:|---:|---:|---|---|---|\n")
 	for _, sc := range rep.Scenarios {
 		expSummary := "—"
 		if len(sc.Explain) > 0 {
@@ -379,8 +379,8 @@ func renderMarkdown(rep benchmarkReport) string {
 			}
 			expSummary = fmt.Sprintf("`%s` / `%s` / ~%d", e.Type, k, e.Rows)
 		}
-		sb.WriteString(fmt.Sprintf("| `%s` | `%s` | `%s` | %.2f | %.2f | %.2f | %d | %d | %t | %t | %s |\n",
-			sc.Name, sc.Table, sc.Strategy, sc.ColdMS, sc.WarmP50MS, sc.WarmP95MS,
+		sb.WriteString(fmt.Sprintf("| `%s` | `%s` | `%s` | %.2f | %.2f | %.2f | %.2f | %d | %d | %t | %t | %s |\n",
+			sc.Name, sc.Table, sc.Strategy, sc.ColdMS, sc.WarmP50MS, sc.WarmP95MS, sc.WarmP99MS,
 			sc.RowsReturned, sc.PayloadBytes, sc.Truncated, sc.RowCountExact, expSummary))
 	}
 	return sb.String()

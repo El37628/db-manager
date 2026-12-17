@@ -259,3 +259,16 @@ This log tracks each implementation phase defined in [database-manager-implement
   - `scripts/phase6-gate.sh`, `tests/integration/phase6_jobs_test.go`, `tests/e2e/phase6_verify.py`
   - Local gate logs, benchmark JSON, contrast measurements and screenshots are retained under `.afk/phase6-artifacts/`.
 - Completion criteria satisfied. Local Phase 6 checkpoint on `afk/2026-12-16`.
+
+---
+
+## Phase 7 — Performance engineering and operational readiness
+
+- Status: `Passed`
+- Implemented bounded administrator diagnostics, phase-aware health and drain readiness, independent HTTP request and password admission, current-grant metadata cache, bounded adaptive NDJSON batches and lazy workspace routes. Leaving the SQL view stops its pending browser work and clears the tab's running state. Added repeatable workloads and production limit guidance.
+- The validation window opened after Phase 7 implementation. The full `./scripts/phase7-gate.sh` rerun passed after correcting upstream comparator authentication and a browser test that expected focus after a fresh page load. Keyboard focus after same-origin route navigation and SQL cancellation on leaving the view were exercised in the revised browser workload.
+- The final full gate took 7m 2s. Frontend lint, type checks, 25 Vitest tests, embedded build, Go vet/race, synthetic MySQL and MariaDB integrations, Chromium Phase 2–6 regressions, Docker hardening and persistent restart passed. Phase 7 additionally completed the 100k/1M/10M engine and HTTP tiers, 1/5/10-worker HTTP workloads, a 60-second soak, a 32 MB export, 1,000-row import, cancellation recovery and headless scroll measurements.
+- Four tools returned the same sorted 100-row result sets for the MySQL 1M first and deep queries. All HTTP sample distributions are recorded. The 10M first-page p95 was 1.75 ms at the service boundary and 18.34 ms over HTTP at single-user load.
+- The entry JS chunk changed from 652.61 kB to 423.82 kB raw. In the 60-second workload, 3,373 pages completed. Idle container RSS was 20,016 KiB, full-workload native RSS reached 163,420 KiB after authentication, and cold container readiness including creation was 436 ms. Headless scroll frame p95 was 17.90 ms.
+- The optional 100M dataset and physical-device scroll testing were outside the measured gate. Cross-client tests measure HTTP SQL completion rather than rendered UI. Version details, measurements, commands and local evidence are in [Phase 7 benchmarks](performance/PHASE7_BENCHMARKS.md) and `.afk/phase7-artifacts/final/`.
+- Completion criteria satisfied. Local Phase 7 checkpoint on `afk/2026-12-16`.

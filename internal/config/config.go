@@ -28,7 +28,7 @@ const (
 	DefaultReadTimeout              = 30 * time.Second
 	DefaultWriteTimeout             = 60 * time.Second
 	DefaultIdleTimeout              = 120 * time.Second
-	DefaultVersion                  = "0.6.0-dev"
+	DefaultVersion                  = "0.7.0-dev"
 	DefaultSessionTTL               = 12 * time.Hour
 	DefaultSessionIdleTTL           = 2 * time.Hour
 	DefaultPoolMaxOpen              = 4
@@ -65,6 +65,9 @@ const (
 	DefaultTxIdleTimeout            = 2 * time.Minute
 	DefaultTxMaxLifetime            = 5 * time.Minute
 	DefaultConfirmTokenTTL          = 5 * time.Minute
+	DefaultHTTPRequests             = 32
+	DefaultHTTPStreams              = 24
+	DefaultAuthHashConcurrency      = 2
 )
 
 // Config holds validated runtime configuration for the DB Manager server.
@@ -125,6 +128,9 @@ type Config struct {
 	TxMaxLifetime            time.Duration
 	ConfirmTokenTTL          time.Duration
 	JobLimits                jobs.Limits
+	HTTPRequests             int
+	HTTPStreams              int
+	AuthHashConcurrency      int
 }
 
 // LoadFromEnv reads configuration from environment variables with safe defaults.
@@ -147,6 +153,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		IdleTimeout:              DefaultIdleTimeout,
 		Version:                  DefaultVersion,
 		JobLimits:                jobs.DefaultLimits(),
+		HTTPRequests:             DefaultHTTPRequests,
+		HTTPStreams:              DefaultHTTPStreams,
+		AuthHashConcurrency:      DefaultAuthHashConcurrency,
 		SecureCookies:            true,
 		SessionTTL:               DefaultSessionTTL,
 		SessionIdleTTL:           DefaultSessionIdleTTL,
@@ -570,6 +579,16 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ConfirmTokenTTL, err = parseDurationRange(lookup, "APP_MUTATE_CONFIRM_TTL", cfg.ConfirmTokenTTL, 10*time.Second, 30*time.Minute); err != nil {
+		return Config{}, err
+	}
+
+	if cfg.HTTPRequests, err = parseIntRange(lookup, "APP_HTTP_REQUEST_CONCURRENCY", cfg.HTTPRequests, 1, 256); err != nil {
+		return Config{}, err
+	}
+	if cfg.HTTPStreams, err = parseIntRange(lookup, "APP_HTTP_STREAM_CONCURRENCY", cfg.HTTPStreams, 1, 128); err != nil {
+		return Config{}, err
+	}
+	if cfg.AuthHashConcurrency, err = parseIntRange(lookup, "APP_AUTH_HASH_CONCURRENCY", cfg.AuthHashConcurrency, 1, 8); err != nil {
 		return Config{}, err
 	}
 

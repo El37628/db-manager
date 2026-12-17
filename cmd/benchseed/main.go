@@ -29,6 +29,7 @@ func main() {
 		wideRows      = flag.Int("wide-rows", 500, "Number of rows in bench_wide_cols")
 		largeRows     = flag.Int("large-rows", 120, "Number of rows in bench_large_cells")
 		largeCellSize = flag.Int("large-cell-bytes", 65536, "Size in bytes for large text/binary cells")
+		transfer      = flag.Bool("transfer-fixtures", false, "Create the disposable Phase 7 bulk export and import tables")
 		keylessRows   = flag.Int("keyless-rows", 10000, "Number of rows in bench_keyless_10k")
 	)
 	flag.Parse()
@@ -111,6 +112,11 @@ func main() {
 		}
 	}
 
+	if *transfer {
+		if err := seedTransferTables(ctx, db, qDB); err != nil {
+			log.Fatalf("seed transfer tables: %v", err)
+		}
+	}
 	log.Printf("Synthetic dataset generation finished cleanly in %s", *database)
 }
 
@@ -345,5 +351,36 @@ CREATE TABLE %s (
 	}
 	_, _ = db.ExecContext(ctx, "ANALYZE TABLE "+fq)
 	log.Printf("Seeded bench_keyless_10k (%d rows) in %s", total, time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
+func seedTransferTables(ctx context.Context, db *sql.DB, qDB string) error {
+	exportTable := qDB + ".`bench_export`"
+	importTable := qDB + ".`bench_import`"
+	statements := []string{
+		"DROP TABLE IF EXISTS " + exportTable + ", " + importTable,
+		"CREATE TABLE " + exportTable + " (id INT UNSIGNED NOT NULL PRIMARY KEY, payload TEXT NOT NULL) ENGINE=InnoDB",
+		"CREATE TABLE " + importTable + " (id INT UNSIGNED NOT NULL PRIMARY KEY, payload VARCHAR(120) NOT NULL) ENGINE=InnoDB",
+	}
+	for _, statement := range statements {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	const batchSize = 1000
+	placeholders := strings.TrimSuffix(strings.Repeat("(?,REPEAT(?,?)),", batchSize), ",")
+	statement := "INSERT INTO " + exportTable + " (id,payload) VALUES " + placeholders
+	args := make([]any, batchSize*3)
+	for batch := range 10 {
+		for i := range batchSize {
+			args[i*3] = batch*batchSize + i + 1
+			args[i*3+1] = "x"
+			args[i*3+2] = 3200
+		}
+		if _, err := db.ExecContext(ctx, statement, args...); err != nil {
+			return err
+		}
+	}
+	log.Printf("Seeded bench_export (10000 rows x 3200 bytes) and empty bench_import")
 	return nil
 }

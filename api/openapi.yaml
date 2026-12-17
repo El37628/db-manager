@@ -1,13 +1,14 @@
 openapi: 3.1.0
 info:
   title: DB Manager API
-  version: 0.6.0
+  version: 0.7.0
   description: >
     Self-hosted MySQL/MariaDB administration API.
     Phase 5 adds separate write-mode identity/RBAC, optimistic-concurrency
     row mutations, structured DDL operations with schema cache invalidation,
     and opt-in write SQL + bounded pinned transactions alongside Phases 1–4.
     Phase 6 adds bounded background table exports and mapped CSV imports.
+    Phase 7 adds administrator diagnostics and request admission limits.
 servers:
   - url: /api/v1
     description: Same-origin API prefix
@@ -818,6 +819,24 @@ paths:
           description: Job file unavailable or expired
         "429":
           description: Download capacity exhausted
+  /diagnostics:
+    get:
+      summary: Read bounded process diagnostics
+      operationId: getDiagnostics
+      description: Administrator only. Counts and latency buckets reset after restart.
+      responses:
+        "200":
+          description: Aggregate operational snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diagnostics"
+        "401":
+          description: Authentication required
+        "403":
+          description: Administrator required
+        "503":
+          description: Diagnostics unavailable or admission limit reached
 components:
   parameters:
     JobID:
@@ -863,6 +882,57 @@ components:
           schema:
             $ref: "#/components/schemas/Job"
   schemas:
+    Diagnostics:
+      type: object
+      required: [uptime_seconds, http, admission, interactive_pools, transfer_pools, queries, jobs, limits]
+      properties:
+        uptime_seconds: {type: integer, minimum: 0}
+        http:
+          type: object
+          required: [latency_bounds_millis, series]
+          properties:
+            latency_bounds_millis:
+              type: array
+              items: {type: integer, minimum: 0}
+            series:
+              type: array
+              maxItems: 128
+              items:
+                type: object
+                required: [route, method, total, client_errors, server_errors, rate_limited, overloaded, duration_millis, latency_bucket_hits]
+                properties:
+                  route: {type: string}
+                  method: {type: string}
+                  total: {type: integer, minimum: 0}
+                  client_errors: {type: integer, minimum: 0}
+                  server_errors: {type: integer, minimum: 0}
+                  rate_limited: {type: integer, minimum: 0}
+                  overloaded: {type: integer, minimum: 0}
+                  duration_millis: {type: integer, minimum: 0}
+                  latency_bucket_hits:
+                    type: array
+                    items: {type: integer, minimum: 0}
+        admission:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              in_use: {type: integer, minimum: 0}
+              limit: {type: integer, minimum: 0}
+              rejected: {type: integer, minimum: 0}
+        interactive_pools:
+          $ref: "#/components/schemas/DiagnosticCounters"
+        transfer_pools:
+          $ref: "#/components/schemas/DiagnosticCounters"
+        queries:
+          $ref: "#/components/schemas/DiagnosticCounters"
+        jobs:
+          $ref: "#/components/schemas/DiagnosticCounters"
+        limits:
+          $ref: "#/components/schemas/DiagnosticCounters"
+    DiagnosticCounters:
+      type: object
+      additionalProperties: {type: integer, minimum: 0}
     TransferTarget:
       type: object
       required: [connection_id, schema, table]
@@ -906,10 +976,10 @@ components:
           enum: [ok]
         phase:
           type: integer
-          example: 6
+          example: 7
         version:
           type: string
-          example: 0.6.0-dev
+          example: 0.7.0-dev
     BrowsePageRequest:
       type: object
       required: [schema, table]

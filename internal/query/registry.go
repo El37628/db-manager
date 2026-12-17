@@ -11,7 +11,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const finishedRetention = 15 * time.Minute
+const (
+	finishedRetention = 15 * time.Minute
+	maxQueryRecords   = 2048
+)
 
 type executionRecord struct {
 	id            string
@@ -121,6 +124,19 @@ func (r *Registry) Reserve(actor storage.User, connID, dbName string, cls Classi
 	}
 	if userLive >= r.cfg.MaxActivePerUser {
 		return CreateResponse{}, fmt.Errorf("%w: per-user active query limit (%d) reached", ErrCapacityExceeded, r.cfg.MaxActivePerUser)
+	}
+
+	if len(r.entries) >= maxQueryRecords {
+		var oldest *executionRecord
+		for _, candidate := range r.entries {
+			if candidate.finishedAt != nil && (oldest == nil || candidate.finishedAt.Before(*oldest.finishedAt)) {
+				oldest = candidate
+			}
+		}
+		if oldest == nil {
+			return CreateResponse{}, ErrCapacityExceeded
+		}
+		delete(r.entries, oldest.id)
 	}
 
 	id := uuid.NewString()

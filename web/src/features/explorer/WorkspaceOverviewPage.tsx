@@ -53,7 +53,7 @@ const PHASE_MODULES: PhaseModule[] = [
   {
     phase: "Phase 4",
     name: "SQL workspace",
-    scope: "Lazy Monaco editor, bounded single-statement NDJSON execution, cancellation",
+    scope: "SQL editor, bounded single-statement execution, cancellation",
   },
   {
     phase: "Phase 5",
@@ -64,6 +64,11 @@ const PHASE_MODULES: PhaseModule[] = [
     phase: "Phase 6",
     name: "Import & export jobs",
     scope: "Streaming CSV/JSONL/SQL exports, mapped CSV imports, SSE progress tracking",
+  },
+  {
+    phase: "Phase 7",
+    name: "Operational readiness",
+    scope: "Administrator diagnostics, bounded request admission and on-demand workspace views",
   },
 ];
 

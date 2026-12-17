@@ -33,6 +33,11 @@ export async function streamSqlQuery(
     signal,
   });
 
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => undefined);
+    return;
+  }
+
   if (!response.ok) {
     const contentType = response.headers.get("content-type") ?? "";
     if (contentType.includes("application/json")) {
@@ -44,12 +49,13 @@ export async function streamSqlQuery(
           payload.error?.message ?? `Stream failed with status ${response.status}`,
           payload.error?.request_id ?? response.headers.get("X-Request-ID") ?? "",
         );
-        handlers.onError(err);
+        if (!signal?.aborted) handlers.onError(err);
         return;
       } catch {
         // Fall through to generic status error below.
       }
     }
+    if (signal?.aborted) return;
     handlers.onError(
       new ApiClientError(
         response.status,
@@ -81,6 +87,10 @@ export async function streamSqlQuery(
     if (flushTimer !== null) {
       clearTimeout(flushTimer);
       flushTimer = null;
+    }
+    if (signal?.aborted) {
+      pendingRows = [];
+      return;
     }
     if (pendingRows.length === 0) {
       return;
@@ -167,9 +177,15 @@ export async function streamSqlQuery(
     return "continue";
   };
 
+  const onAbort = () => {
+    flushRows();
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     while (true) {
       const { value, done } = await reader.read();
+      if (signal?.aborted) return;
       if (done) {
         break;
       }
@@ -230,6 +246,7 @@ export async function streamSqlQuery(
     if (flushTimer !== null) {
       clearTimeout(flushTimer);
     }
+    signal?.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 }

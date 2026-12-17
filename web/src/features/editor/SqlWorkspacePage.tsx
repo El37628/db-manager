@@ -143,6 +143,7 @@ export function SqlWorkspacePage() {
 
   const editorRef = React.useRef<SqlCodeEditorHandle | null>(null);
   const streamAbortsRef = React.useRef<Record<string, AbortController>>({});
+  const explainAbortsRef = React.useRef<Record<string, AbortController>>({});
   const cancelNotesRef = React.useRef<Record<string, string>>({});
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [actionWarning, setActionWarning] = React.useState("");
@@ -168,12 +169,35 @@ export function SqlWorkspacePage() {
     }
   }, [activeTab.id, activeTab.writeMode, canWrite, selectedConn, updateTab]);
 
+  const stopTabRequests = React.useCallback((tabId: string) => {
+    const stream = streamAbortsRef.current[tabId];
+    const explain = explainAbortsRef.current[tabId];
+    delete streamAbortsRef.current[tabId];
+    delete explainAbortsRef.current[tabId];
+    delete cancelNotesRef.current[tabId];
+    if (stream) {
+      stream.abort();
+      const tab = useSqlWorkspaceStore.getState().tabs.find((candidate) => candidate.id === tabId);
+      if (tab?.status === "queued" || tab?.status === "running") {
+        updateTab(tabId, { status: "cancelled", cancelState: "local_stopped" });
+      }
+    }
+    if (explain) {
+      explain.abort();
+      updateTab(tabId, { explaining: false });
+    }
+  }, [updateTab]);
+
   React.useEffect(() => {
-    const controllers = streamAbortsRef.current;
+    const streams = streamAbortsRef.current;
+    const explains = explainAbortsRef.current;
+    const cancellationNotes = cancelNotesRef.current;
     return () => {
-      Object.values(controllers).forEach((ac) => ac.abort());
+      for (const id of new Set([...Object.keys(streams), ...Object.keys(explains), ...Object.keys(cancellationNotes)])) {
+        stopTabRequests(id);
+      }
     };
-  }, []);
+  }, [stopTabRequests]);
 
   const isRunning = activeTab.status === "queued" || activeTab.status === "running";
   const rowHeight = density === "compact" ? 32 : 38;
@@ -196,6 +220,8 @@ export function SqlWorkspacePage() {
     streamAbortsRef.current[targetTabId]?.abort();
     const ac = new AbortController();
     streamAbortsRef.current[targetTabId] = ac;
+    delete cancelNotesRef.current[targetTabId];
+    const isCurrent = () => !ac.signal.aborted && streamAbortsRef.current[targetTabId] === ac;
 
     updateTab(targetTabId, {
       connectionId: selectedConnId,
@@ -229,6 +255,7 @@ export function SqlWorkspacePage() {
         ac.signal,
       );
 
+      if (!isCurrent()) return;
       updateTab(targetTabId, {
         queryId: created.query_id,
         status: "running",
@@ -240,6 +267,7 @@ export function SqlWorkspacePage() {
         created.query_id,
         {
           onMeta: (meta) => {
+            if (!isCurrent()) return;
             updateTab(targetTabId, {
               statementType: meta.statement_type,
               columns: meta.columns,
@@ -247,13 +275,12 @@ export function SqlWorkspacePage() {
             });
           },
           onRowsBatch: (batch, rowsSoFar, bytesSoFar) => {
+            if (!isCurrent()) return;
             appendTabRows(targetTabId, batch, rowsSoFar, bytesSoFar);
           },
           onTerminal: (term) => {
+            if (!isCurrent()) return;
             const explicitMsg = cancelNotesRef.current[targetTabId];
-            if (explicitMsg) {
-              delete cancelNotesRef.current[targetTabId];
-            }
             updateTab(targetTabId, {
               status: term.status,
               cancelState: term.cancel_state,
@@ -286,6 +313,7 @@ export function SqlWorkspacePage() {
             );
           },
           onError: (streamErr) => {
+            if (!isCurrent()) return;
             updateTab(targetTabId, {
               status: "failed",
               error: streamErr.message,
@@ -296,9 +324,7 @@ export function SqlWorkspacePage() {
         ac.signal,
       );
     } catch (err) {
-      if (ac.signal.aborted) {
-        return;
-      }
+      if (!isCurrent()) return;
       const message =
         err instanceof ApiClientError ? err.message : err instanceof Error ? err.message : "Failed to run SQL query.";
       updateTab(targetTabId, {
@@ -497,33 +523,38 @@ export function SqlWorkspacePage() {
   const handleCancelActive = async () => {
     const tabId = activeTab.id;
     const qid = activeTab.queryId;
-    setCancelNotice("Cancellation requested…");
-    cancelNotesRef.current[tabId] = "Cancellation requested";
+    const stream = streamAbortsRef.current[tabId];
+    if (!stream || cancelNotesRef.current[tabId]) return;
 
-    if (qid) {
-      try {
-        const res = await cancelSqlQuery(qid);
-        streamAbortsRef.current[tabId]?.abort();
-        setCancelNotice(res.message);
-        updateTab(tabId, {
-          status: res.status === "running" || res.status === "queued" ? "cancelled" : res.status,
-          cancelState: res.cancel_state,
-        });
-        announce(res.message);
-        return;
-      } catch (err) {
-        streamAbortsRef.current[tabId]?.abort();
-        const msg = err instanceof ApiClientError ? err.message : "Local stream stopped; remote status unknown.";
-        setCancelNotice(msg);
-        updateTab(tabId, {
-          status: "cancelled",
-          cancelState: "unknown_outcome",
-        });
-        return;
+    setCancelNotice("Cancellation requested…");
+    if (!qid) {
+      stopTabRequests(tabId);
+      setCancelNotice("Local query request stopped.");
+      return;
+    }
+
+    cancelNotesRef.current[tabId] = qid;
+    try {
+      const res = await cancelSqlQuery(qid);
+      if (cancelNotesRef.current[tabId] !== qid) return;
+      stream.abort();
+      setCancelNotice(res.message);
+      updateTab(tabId, {
+        status: res.status === "running" || res.status === "queued" ? "cancelled" : res.status,
+        cancelState: res.cancel_state,
+      });
+      announce(res.message);
+    } catch (err) {
+      if (cancelNotesRef.current[tabId] !== qid) return;
+      stream.abort();
+      const msg = err instanceof ApiClientError ? err.message : "Local stream stopped. Remote status is unknown.";
+      setCancelNotice(msg);
+      updateTab(tabId, { status: "cancelled", cancelState: "unknown_outcome" });
+    } finally {
+      if (cancelNotesRef.current[tabId] === qid) {
+        delete cancelNotesRef.current[tabId];
       }
     }
-    streamAbortsRef.current[tabId]?.abort();
-    updateTab(tabId, { status: "cancelled", cancelState: "local_stopped" });
   };
 
   const handleExplain = async () => {
@@ -534,17 +565,27 @@ export function SqlWorkspacePage() {
       setActionWarning("Select a connection and enter a SELECT or WITH query to explain.");
       return;
     }
-    updateTab(activeTab.id, { explaining: true, explainError: "", explain: null });
+    const tabId = activeTab.id;
+    explainAbortsRef.current[tabId]?.abort();
+    const controller = new AbortController();
+    explainAbortsRef.current[tabId] = controller;
+    updateTab(tabId, { explaining: true, explainError: "", explain: null });
     try {
       const res = await explainSqlQuery(selectedConnId, {
         sql: sqlText,
         schema: selectedSchema || undefined,
-      });
-      updateTab(activeTab.id, { explaining: false, explain: res });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      updateTab(tabId, { explaining: false, explain: res });
       announce(`Generated EXPLAIN plan (${res.rows.length} steps)`);
     } catch (err) {
+      if (controller.signal.aborted) return;
       const msg = err instanceof ApiClientError ? err.message : "Failed to run EXPLAIN.";
-      updateTab(activeTab.id, { explaining: false, explainError: msg });
+      updateTab(tabId, { explaining: false, explainError: msg });
+    } finally {
+      if (explainAbortsRef.current[tabId] === controller) {
+        delete explainAbortsRef.current[tabId];
+      }
     }
   };
 
@@ -664,7 +705,7 @@ export function SqlWorkspacePage() {
                       <button
                         type="button"
                         aria-label={`Close ${tab.title} SQL tab`}
-                        onClick={() => closeTab(tab.id)}
+                        onClick={() => { stopTabRequests(tab.id); closeTab(tab.id); }}
                         className="me-1 inline-flex size-6 items-center justify-center rounded text-ink-muted hover:bg-hover hover:text-ink cursor-pointer"
                       >
                         <X className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />

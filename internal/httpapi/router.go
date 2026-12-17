@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/db-manager/db-manager/internal/audit"
 	"github.com/db-manager/db-manager/internal/auth"
@@ -14,6 +13,7 @@ import (
 	"github.com/db-manager/db-manager/internal/connections"
 	"github.com/db-manager/db-manager/internal/jobs"
 	"github.com/db-manager/db-manager/internal/mutate"
+	"github.com/db-manager/db-manager/internal/observability"
 	"github.com/db-manager/db-manager/internal/query"
 	"github.com/db-manager/db-manager/internal/schema"
 	"github.com/db-manager/db-manager/internal/storage"
@@ -45,6 +45,9 @@ type RouterOptions struct {
 	AuditRecorder      *audit.Recorder
 	CookiePolicy       CookiePolicy
 	RateLimiter        *auth.IPRateLimiter
+	Admission          *Admission
+	Metrics            *observability.HTTPMetrics
+	Diagnostics        func(context.Context) (any, error)
 }
 
 // NewRouter constructs the configured Gin engine.
@@ -63,6 +66,9 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 		uploadLimit = opts.JobService.UploadLimit()
 	}
 
+	if opts.Metrics != nil {
+		r.Use(metricsMiddleware(opts.Metrics))
+	}
 	r.Use(
 		RequestIDMiddleware(),
 		RecoveryMiddleware(opts.Logger),
@@ -75,7 +81,7 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 
 	version := opts.Version
 	if version == "" {
-		version = "0.6.0-dev"
+		version = "0.7.0-dev"
 	}
 
 	deps := &phase2Deps{
@@ -93,33 +99,20 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 
 	v1 := r.Group("/api/v1")
 	v1.Use(RateLimitMiddleware(opts.RateLimiter))
+	if opts.Admission != nil {
+		v1.Use(opts.Admission.Middleware())
+	}
 	{
 		v1.GET("/health", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "ok",
-				"phase":   6,
+				"phase":   7,
 				"version": version,
 			})
 		})
 
-		v1.GET("/ready", func(c *gin.Context) {
-			if opts.ReadyChecker == nil {
-				WriteError(c, http.StatusServiceUnavailable, ErrServiceUnavailable, "storage checker is not configured")
-				return
-			}
-			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
-			defer cancel()
-
-			if err := opts.ReadyChecker.Ping(ctx); err != nil {
-				opts.Logger.WarnContext(c.Request.Context(), "readiness check failed", "error", err)
-				WriteError(c, http.StatusServiceUnavailable, ErrServiceUnavailable, "internal storage is unavailable")
-				return
-			}
-			c.JSON(http.StatusOK, gin.H{
-				"status":  "ready",
-				"storage": "ok",
-			})
-		})
+		checks := operationChecks{storage: opts.ReadyChecker, admission: opts.Admission}
+		v1.GET("/ready", checks.ready)
 
 		// Phase 2 authentication lifecycle (unauthenticated bootstrap/login protected by pre-auth CSRF + throttling).
 		if opts.AuthService != nil {
@@ -206,6 +199,9 @@ func NewRouter(opts RouterOptions) (*gin.Engine, error) {
 					adminUsers.GET("/users", deps.handleListUsers)
 					adminUsers.POST("/users", deps.handleCreateUser)
 					adminUsers.PATCH("/users/:id", deps.handleUpdateUser)
+					if opts.Diagnostics != nil {
+						adminUsers.GET("/diagnostics", diagnosticsHandler(opts.Diagnostics))
+					}
 					if opts.AuditRecorder != nil {
 						adminUsers.GET("/audit", deps.handleListAudit)
 					}

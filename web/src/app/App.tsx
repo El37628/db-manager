@@ -1,17 +1,16 @@
-import { lazy, Suspense } from "react";
+import { lazy } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { NotFoundPage } from "@/app/NotFoundPage";
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { AuthGate } from "@/features/auth/AuthGate";
-import { TableWorkspacePage } from "@/features/browse/TableWorkspacePage";
-import { ConnectionsPage } from "@/features/connections/ConnectionsPage";
-import { SqlWorkspacePage } from "@/features/editor/SqlWorkspacePage";
 import { WorkspaceOverviewPage } from "@/features/explorer/WorkspaceOverviewPage";
-import { LoadingState } from "@/components/ui/state-panel";
-import { SettingsPage } from "@/features/settings/SettingsPage";
 import { createAppQueryClient } from "@/lib/api/queries";
 
+const TableWorkspacePage = lazy(() => import("@/features/browse/TableWorkspacePage").then((module) => ({ default: module.TableWorkspacePage })));
+const ConnectionsPage = lazy(() => import("@/features/connections/ConnectionsPage").then((module) => ({ default: module.ConnectionsPage })));
+const SqlWorkspacePage = lazy(() => import("@/features/editor/SqlWorkspacePage").then((module) => ({ default: module.SqlWorkspacePage })));
+const SettingsPage = lazy(() => import("@/features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const JobsPage = lazy(() => import("@/features/jobs/JobsPage").then((module) => ({ default: module.JobsPage })));
 
 export function AppRoutes() {
@@ -26,7 +25,7 @@ export function AppRoutes() {
             element={<TableWorkspacePage />}
           />
           <Route path="sql" element={<SqlWorkspacePage />} />
-          <Route path="jobs" element={<Suspense fallback={<LoadingState label="Loading jobs…" />}><JobsPage /></Suspense>} />
+          <Route path="jobs" element={<JobsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
