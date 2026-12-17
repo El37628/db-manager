@@ -97,6 +97,7 @@ type Config struct {
 	AllowedDBCIDRs           []string
 	AllowLoopbackDB          bool
 	AllowedDBPorts           []int
+	ConnectionProfilesFile   string
 	PoolMaxOpenPerProfile    int
 	PoolMaxGlobal            int
 	PoolIdleTTL              time.Duration
@@ -294,6 +295,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 
 	if v, ok := lookup("APP_VERSION"); ok && strings.TrimSpace(v) != "" {
 		cfg.Version = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("APP_CONNECTION_PROFILES_FILE"); ok {
+		cfg.ConnectionProfilesFile = strings.TrimSpace(v)
 	}
 
 	if secret, err := loadSecretValue(lookup, "APP_BOOTSTRAP_SECRET_FILE", "APP_BOOTSTRAP_SECRET"); err != nil {

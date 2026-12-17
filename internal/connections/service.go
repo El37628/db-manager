@@ -147,38 +147,48 @@ func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput
 	if actor.Role != storage.RoleAdmin {
 		return ProfileView{}, ErrAccessDenied
 	}
+	profile, err := s.prepareProfile(ctx, actor.ID, in)
+	if err != nil {
+		return ProfileView{}, err
+	}
+	if err := s.repo.CreateConnectionProfile(ctx, profile); err != nil {
+		return ProfileView{}, err
+	}
+	return toProfileView(profile, s.canActorWriteProfile(ctx, actor, profile)), nil
+}
 
+func (s *Service) prepareProfile(ctx context.Context, createdBy string, in CreateInput) (storage.ConnectionProfile, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" || len(name) > 80 {
-		return ProfileView{}, fmt.Errorf("%w: name must be 1 to 80 characters", ErrInvalidProfile)
+		return storage.ConnectionProfile{}, fmt.Errorf("%w: name must be 1 to 80 characters", ErrInvalidProfile)
 	}
 	dialect, err := validateDialect(in.Dialect)
 	if err != nil {
-		return ProfileView{}, err
+		return storage.ConnectionProfile{}, err
 	}
 	tlsMode, err := s.validateTLSMode(in.TLSMode)
 	if err != nil {
-		return ProfileView{}, err
+		return storage.ConnectionProfile{}, err
 	}
 	host := strings.TrimSpace(in.Host)
 	if _, err := s.netPolicy.ValidateAndResolve(ctx, host, in.Port); err != nil {
-		return ProfileView{}, err
+		return storage.ConnectionProfile{}, err
 	}
 	cleanCA, _, err := s.resolveCAPath(in.SSLCAPath)
 	if err != nil {
-		return ProfileView{}, err
+		return storage.ConnectionProfile{}, err
 	}
 	username := strings.TrimSpace(in.Username)
 	if username == "" || len(username) > 80 {
-		return ProfileView{}, fmt.Errorf("%w: database username is required", ErrInvalidProfile)
+		return storage.ConnectionProfile{}, fmt.Errorf("%w: database username is required", ErrInvalidProfile)
 	}
 	writeUsername := strings.TrimSpace(in.WriteUsername)
 	if len(writeUsername) > 80 {
-		return ProfileView{}, fmt.Errorf("%w: write username exceeds 80 characters", ErrInvalidProfile)
+		return storage.ConnectionProfile{}, fmt.Errorf("%w: write username exceeds 80 characters", ErrInvalidProfile)
 	}
 	defaultDB := strings.TrimSpace(in.DefaultDatabase)
 	if len(defaultDB) > 64 {
-		return ProfileView{}, fmt.Errorf("%w: default database exceeds 64 characters", ErrInvalidProfile)
+		return storage.ConnectionProfile{}, fmt.Errorf("%w: default database exceeds 64 characters", ErrInvalidProfile)
 	}
 
 	id := uuid.NewString()
@@ -187,18 +197,18 @@ func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput
 	if in.Password != "" {
 		encSecret, nonce, err = EncryptSecret(s.masterKey, profileAAD(id, dialect, host), in.Password)
 		if err != nil {
-			return ProfileView{}, err
+			return storage.ConnectionProfile{}, err
 		}
 	}
 	var writeEncSecret, writeNonce []byte
 	if in.WritePassword != "" {
 		writeEncSecret, writeNonce, err = EncryptSecret(s.masterKey, profileWriteAAD(id, dialect, host), in.WritePassword)
 		if err != nil {
-			return ProfileView{}, err
+			return storage.ConnectionProfile{}, err
 		}
 	}
 
-	profile := storage.ConnectionProfile{
+	return storage.ConnectionProfile{
 		ID:                   id,
 		Name:                 name,
 		Dialect:              dialect,
@@ -217,14 +227,10 @@ func (s *Service) Create(ctx context.Context, actor storage.User, in CreateInput
 		WriteKeyVersion:      1,
 		ReadOnly:             in.ReadOnly,
 		IsProduction:         in.IsProduction,
-		CreatedBy:            actor.ID,
+		CreatedBy:            createdBy,
 		CreatedAt:            now,
 		UpdatedAt:            now,
-	}
-	if err := s.repo.CreateConnectionProfile(ctx, profile); err != nil {
-		return ProfileView{}, err
-	}
-	return toProfileView(profile, s.canActorWriteProfile(ctx, actor, profile)), nil
+	}, nil
 }
 
 // Update modifies a connection profile (admin-only).

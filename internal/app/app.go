@@ -109,6 +109,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, staticFS f
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize connections service: %w", err)
 	}
+	if cfg.ConnectionProfilesFile != "" {
+		if err := connSvc.ProvisionFromFile(ctx, cfg.ConnectionProfilesFile); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("provision APP_CONNECTION_PROFILES_FILE: %w", err)
+		}
+	}
 
 	poolReg := connections.NewPoolRegistry(connections.PoolRegistryOptions{
 		Service:       connSvc,

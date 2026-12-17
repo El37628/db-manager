@@ -255,15 +255,45 @@ func (r *Repository) RevokeAllUserSessions(ctx context.Context, userID string, r
 	return nil
 }
 
-// CreateConnectionProfile persists a connection profile record.
-func (r *Repository) CreateConnectionProfile(ctx context.Context, p ConnectionProfile) error {
-	const q = `
+const insertConnectionProfileSQL = `
 INSERT INTO connection_profiles (
 	id, name, dialect, host, port, default_database, tls_mode, ssl_ca_path,
 	username, encrypted_secret, secret_nonce, key_version,
 	write_username, write_encrypted_secret, write_secret_nonce, write_key_version,
 	read_only, is_production, created_by, created_at, updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+// CreateConnectionProfile persists a connection profile record.
+func (r *Repository) CreateConnectionProfile(ctx context.Context, p ConnectionProfile) error {
+	if _, err := r.db.ExecContext(ctx, insertConnectionProfileSQL, connectionProfileArgs(p)...); err != nil {
+		return fmt.Errorf("create connection profile: %w", err)
+	}
+	return nil
+}
+
+// CreateMissingConnectionProfiles inserts an entire batch without changing any existing profile.
+func (r *Repository) CreateMissingConnectionProfiles(ctx context.Context, profiles []ConnectionProfile) error {
+	if len(profiles) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin connection profile provisioning: %w", err)
+	}
+	defer tx.Rollback()
+	const q = insertConnectionProfileSQL + ` ON CONFLICT(name) DO NOTHING`
+	for _, profile := range profiles {
+		if _, err := tx.ExecContext(ctx, q, connectionProfileArgs(profile)...); err != nil {
+			return fmt.Errorf("provision connection profile: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit connection profile provisioning: %w", err)
+	}
+	return nil
+}
+
+func connectionProfileArgs(p ConnectionProfile) []any {
 	var createdBy any
 	if p.CreatedBy != "" {
 		createdBy = p.CreatedBy
@@ -272,17 +302,13 @@ INSERT INTO connection_profiles (
 	if wKeyVer == 0 {
 		wKeyVer = 1
 	}
-	_, err := r.db.ExecContext(ctx, q,
+	return []any{
 		p.ID, p.Name, p.Dialect, p.Host, p.Port, p.DefaultDatabase, p.TLSMode, p.SSLCA,
 		p.Username, p.EncryptedSecret, p.SecretNonce, p.KeyVersion,
 		p.WriteUsername, p.WriteEncryptedSecret, p.WriteSecretNonce, wKeyVer,
 		boolToInt(p.ReadOnly), boolToInt(p.IsProduction),
 		createdBy, formatTS(p.CreatedAt), formatTS(p.UpdatedAt),
-	)
-	if err != nil {
-		return fmt.Errorf("create connection profile: %w", err)
 	}
-	return nil
 }
 
 func scanConnectionProfile(scanner interface{ Scan(...any) error }) (ConnectionProfile, error) {
